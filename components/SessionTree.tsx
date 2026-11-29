@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
   type FocusEvent as ReactFocusEvent,
+  type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
@@ -18,21 +19,20 @@ import type { SessionFamily } from "@/lib/session-family";
 import { splitForkSuffix } from "@/lib/session-fork-name";
 import { MAX_PROJECT_NAME_LENGTH, type ProjectMovePosition } from "@/lib/session-ui-state-shared";
 import {
-  FLAT_MORE_KEY,
   PINNED_MORE_KEY,
   getRowOffsets,
   getVisibleRowIndices,
   revealScrollTop,
   revealStep,
-  scrollRowIntoView,
+  type RecentSection,
   type RevealMisses,
   type SidebarLayout,
   type SidebarProject,
   type SidebarRow,
 } from "@/lib/session-tree";
 import type { SessionInfo } from "@/lib/types";
-import type { KanbanSessionInfo } from "@/lib/kanban";
 import { isPlainActivation, sessionDeepLink } from "@/lib/session-links";
+import { SESSION_DRAG_MIME, sessionDragData } from "@/lib/session-drag";
 import { formatRelativeTime, formatShortRelativeTime } from "@/lib/i18n/format";
 import { skillExpansionToCommand } from "@/lib/slash-display";
 import { useGroupDrag, type GroupDragHandlers } from "@/hooks/useGroupDrag";
@@ -48,14 +48,14 @@ import {
   PinIcon,
   PlusIcon,
   RestoreIcon,
-  SearchIcon,
   SpinnerIcon,
   TrashIcon,
 } from "./SidebarIcons";
 
 /**
  * The sessions tab's tree: the pinned section, every project as a group of
- * session families, and the footer links, or the archive view's rows. It
+ * session families (or the recent list's date sections), and the footer
+ * links, or the archive view's rows. It
  * renders the flat rows of lib/session-tree.ts in one virtualized scroll and
  * owns nothing but scroll position, viewport size, which row has focus and a
  * group being dragged (hooks/useGroupDrag.ts); every decision (what is shown,
@@ -121,6 +121,8 @@ export interface SessionTreeProps {
   /** Back to the base limit; key is a projectKey or PINNED_MORE_KEY. */
   onShowLess(key: string): void;
   onTogglePinned(): void;
+  /** A recent list's date section header. */
+  onToggleRecentSection?(section: RecentSection): void;
   onArchiveFamily(family: SessionFamily): void;
   onRestoreFamily(family: SessionFamily): void;
   onOpenRowMenu(row: SessionRow, anchor: SidebarMenuAnchor, opener: HTMLElement | null): void;
@@ -145,16 +147,6 @@ export interface SessionTreeProps {
   onArchiveGroupMenu?(project: SidebarProject, opener: HTMLElement): void;
   onOpenOtherProject(opener: HTMLElement): void;
   onOpenArchive(): void;
-  /** The footer's transcript search: the search that reads every conversation. */
-  onOpenTranscriptSearch(): void;
-  /**
-   * Kanban (mock, UI design phase): the board icon a project group header
-   * carries, and the marker sessions that have a board card carry.
-   */
-  kanban?: {
-    onOpenBoard(projectRoot: string): void;
-    sessionIndex: Map<string, KanbanSessionInfo>;
-  } | null;
   /** Scroll a row into view (and maybe focus it); see SessionTreeReveal. */
   reveal?: SessionTreeReveal | null;
   /** The reveal request with this id was scrolled to or dropped: the parent lets go of it. */
@@ -186,33 +178,6 @@ function isImeKey(event: ReactKeyboardEvent): boolean {
 function anchorOf(button: HTMLElement): SidebarMenuAnchor {
   const rect = button.getBoundingClientRect();
   return { kind: "rect", rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }, align: "end" };
-}
-
-/** The rows a keyboard can walk to: everything with a control. */
-function isFocusableRow(row: SidebarRow): boolean {
-  switch (row.kind) {
-    case "spacer":
-    case "flat-section":
-    case "group-empty":
-      return false;
-    default:
-      return true;
-  }
-}
-
-/**
- * Where the focus goes when the "show more" row itself is gone ("show
- * less"): the group it belongs to, or the row above it in the flat list.
- */
-function moreFallbackKey(rows: readonly SidebarRow[], rowKey: string, key: string): string {
-  if (key === PINNED_MORE_KEY) return "pinned-header";
-  if (key !== FLAT_MORE_KEY) return `group:${key}`;
-  const index = rows.findIndex((row) => row.key === rowKey);
-  for (let at = index - 1; at >= 0; at--) {
-    const row = rows[at];
-    if (row && isFocusableRow(row)) return row.key;
-  }
-  return "footer-open";
 }
 
 export function SessionTree(props: SessionTreeProps): ReactNode {
@@ -364,16 +329,15 @@ export function SessionTree(props: SessionTreeProps): ReactNode {
     tries: number;
     /** A reveal's rule for focus that is still on the page (see SessionTreeReveal). */
     takeFocusFrom?: (active: Element) => boolean;
-    /** Take the focus even if it survived elsewhere (an arrow key moves it). */
-    force?: boolean;
   } | null>(null);
   const handleMoreAction = useCallback((rowKey: string, key: string, action: "more" | "less", button: HTMLElement) => {
     const focus = document.activeElement === button;
     const keyboard = focus && button.matches(":focus-visible");
-    pendingMoreRef.current = { rowKey, fallbackKey: moreFallbackKey(rows, rowKey, key), focus, scroll: action === "less" || keyboard };
+    const fallbackKey = key === PINNED_MORE_KEY ? "pinned-header" : `group:${key}`;
+    pendingMoreRef.current = { rowKey, fallbackKey, focus, scroll: action === "less" || keyboard };
     if (action === "more") handlersRef.current.onShowMore(key);
     else handlersRef.current.onShowLess(key);
-  }, [rows]);
+  }, []);
   useLayoutEffect(() => {
     const pending = pendingMoreRef.current;
     if (!pending) return;
@@ -421,7 +385,7 @@ export function SessionTree(props: SessionTreeProps): ReactNode {
     const active = document.activeElement;
     // Focus that survived (the clicked button is still there) stays put,
     // unless a reveal may take it from where it is.
-    if (!target.force && active && active !== document.body && document.contains(active) && !target.takeFocusFrom?.(active)) {
+    if (active && active !== document.body && document.contains(active) && !target.takeFocusFrom?.(active)) {
       pendingFocusRef.current = null;
       return;
     }
@@ -435,100 +399,24 @@ export function SessionTree(props: SessionTreeProps): ReactNode {
     if (button) {
       button.focus({ preventScroll: true });
       pendingFocusRef.current = null;
-    } else if (++target.tries > 5) {
+    } else if (++target.tries > 2) {
       pendingFocusRef.current = null;
     }
-    // The reveal is a dependency too: a row that is already mounted does not
-    // change the visible rows, and the focus would wait for a change that
-    // never comes.
-  }, [visibleIndices, pendingReveal]);
-
-  // The rows a keyboard can walk to: everything with a control. The spacers,
-  // a day bucket's header and a group's empty note have none.
-  const focusableRowKeys = useMemo(() => rows.filter(isFocusableRow).map((row) => row.key), [rows]);
-
-  // The focus goes to a row's control, once it is mounted: a row outside the
-  // window is scrolled to first (at the nearer edge, the way a keyboard
-  // walks a list), and the focus follows in the commit that mounts it.
-  const focusRow = useCallback((rowKey: string) => {
-    const root = scrollRef.current;
-    const row = root?.querySelector(`[data-row-key="${CSS.escape(rowKey)}"]`) ?? null;
-    const button = row?.querySelector<HTMLElement>("a[href], button");
-    if (button) {
-      button.focus({ preventScroll: true });
-      return;
-    }
-    const index = rows.findIndex((item) => item.key === rowKey);
-    const element = scrollRef.current;
-    if (element && index >= 0) {
-      const next = scrollRowIntoView(offsets, index, element.scrollTop, element.clientHeight);
-      if (next !== null) {
-        element.scrollTop = next;
-        setScrollTop(next);
-      }
-    }
-    pendingFocusRef.current = { rowKey, fallbackKey: rowKey, tries: 0, force: true };
-  }, [rows, offsets]);
-
-  // The keyboard's own scroll: an arrow key moves the focus from row to row,
-  // Home and End jump to the ends, and the left and right arrows fold and
-  // unfold a group. The MiniMax session center walks its list this way; the
-  // DeepSeek Harness does not (its README lists that as a limitation).
-  const handleTreeKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.metaKey || event.ctrlKey || event.altKey || isImeKey(event)) return;
-    const target = event.target as HTMLElement | null;
-    // A field in the tree (a rename) keeps its own keys.
-    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
-    const key = event.key;
-    // `j` and `k` walk the list like the arrows do (vim): the tree has the
-    // focus only when the explorer chord put it there, so the letters stay
-    // the user's text everywhere else.
-    const isDown = key === "ArrowDown" || key === "j";
-    const isUp = key === "ArrowUp" || key === "k";
-    if (!isDown && !isUp && key !== "Home" && key !== "End" && key !== "ArrowLeft" && key !== "ArrowRight") return;
-    const focused = target?.closest("[data-row-key]") ?? null;
-    // The tree has the focus (a row's control): a key pressed elsewhere on
-    // the page is not the tree's.
-    if (!focused) return;
-    // A row that is renaming or confirming keeps its keys: its own controls
-    // are what the keyboard is for there.
-    if (focused.classList.contains("is-confirming") || focused.classList.contains("is-renaming")) return;
-    const currentKey = focused.getAttribute("data-row-key");
-    event.preventDefault();
-    if (key === "ArrowLeft" || key === "ArrowRight") {
-      // A group header folds and unfolds; every other row ignores them.
-      if (!currentKey || !currentKey.startsWith("group:")) return;
-      const row = rows.find((item) => item.kind === "group" && item.key === currentKey);
-      if (!row || row.kind !== "group") return;
-      if ((key === "ArrowRight") === row.expanded) return;
-      handlersRef.current.onToggleGroup(row.project.key, false);
-      return;
-    }
-    const keys = focusableRowKeys;
-    if (keys.length === 0) return;
-    const currentIndex = currentKey === null ? -1 : keys.indexOf(currentKey);
-    let targetIndex: number;
-    if (key === "Home") targetIndex = 0;
-    else if (key === "End") targetIndex = keys.length - 1;
-    else if (currentIndex < 0) targetIndex = isDown ? 0 : keys.length - 1;
-    else targetIndex = (currentIndex + (isDown ? 1 : -1) + keys.length) % keys.length;
-    const targetKey = keys[targetIndex];
-    if (targetKey === currentKey) return;
-    focusRow(targetKey);
-  }, [rows, focusableRowKeys, focusRow]);
+  }, [visibleIndices]);
 
   const hasTreeRows = rows.some((row) => row.kind === "session" || row.kind === "group" || row.kind === "archive-group");
   const showEmpty = !loading && !error && emptyLabel !== null && !hasTreeRows;
   // While dragging: the group's block is dimmed in place (groups never fold
-  // up under the pointer), a line marks the drop, and a pill with the
-  // project's name follows the pointer, clear of it and of the line
-  // (useGroupDrag places it), outside the scroll box, where it cannot make
-  // room to scroll into.
+  // up under the pointer), a line marks the drop, and a faded copy of the
+  // header follows the pointer as a dragged file row's does (useGroupDrag
+  // places it), outside the scroll box, where it cannot make room to scroll
+  // into.
   const dragSource = dragView?.source ?? null;
   const dropLineY = dragView?.drop?.lineY ?? null;
-  const ghostProject = dragView?.phase === "dragging"
-    ? rows.find((row): row is Extract<SidebarRow, { kind: "group" }> => row.kind === "group" && row.project.key === dragView.projectKey)?.project ?? null
+  const ghostRow = dragView?.phase === "dragging"
+    ? rows.find((row): row is Extract<SidebarRow, { kind: "group" }> => row.kind === "group" && row.project.key === dragView.projectKey) ?? null
     : null;
+  const ghostProject = ghostRow?.project ?? null;
 
   return (
     <div ref={treeRef} className={`session-tree${layout === "mobile" ? " is-mobile" : ""}${ghostProject ? " is-group-dragging" : ""}`}>
@@ -541,7 +429,6 @@ export function SessionTree(props: SessionTreeProps): ReactNode {
         onScroll={handleScroll}
         onFocus={handleFocus}
         onBlur={handleBlur}
-        onKeyDown={handleTreeKeyDown}
         onPointerDownCapture={groupDrag.onPointerDownCapture}
         onClickCapture={groupDrag.onClickCapture}
       >
@@ -566,7 +453,6 @@ export function SessionTree(props: SessionTreeProps): ReactNode {
                     confirming={row.family.root.id === confirmDeleteRootId}
                     menuOpen={menuOpen}
                     handlers={handlersRef}
-                    kanbanStatus={handlersRef.current.kanban?.sessionIndex.get(row.family.root.id) ?? null}
                   />
                 );
               }
@@ -588,7 +474,6 @@ export function SessionTree(props: SessionTreeProps): ReactNode {
                     dragPhase={dragView?.projectKey === row.project.key ? dragView.phase : null}
                     drag={groupDrag.handlers}
                     handlers={handlersRef}
-                    hasKanban={handlersRef.current.kanban !== null}
                   />
                 );
               }
@@ -605,9 +490,13 @@ export function SessionTree(props: SessionTreeProps): ReactNode {
           </div>
         )}
       </div>
-      {ghostProject && (
-        <div ref={ghostRef} className="session-tree-drag-ghost" aria-hidden="true">
-          <span className="session-tree-group-name">{ghostProject.name}</span>
+      {ghostRow && ghostProject && (
+        <div ref={ghostRef} className="session-tree-row session-tree-group session-tree-drag-ghost" aria-hidden="true">
+          <span className="session-tree-group-toggle">
+            <ChevronIcon size={12} strokeWidth={3} className={`session-tree-chevron${ghostRow.expanded ? " is-open" : ""}`} />
+            <span className="session-tree-group-name">{ghostProject.name}</span>
+            {ghostProject.pinned && <PinIcon size={10} className="session-tree-group-pin" />}
+          </span>
         </div>
       )}
     </div>
@@ -620,6 +509,24 @@ function rowStyle(top: number, height: number) {
   return { top, height };
 }
 
+/** A session row dragged into the composer quotes that session (#1716). The row
+ *  writes it under our own type, so the drop tells it apart from a file, and a
+ *  link dragged in from another app never looks like one. */
+function startSessionDrag(event: ReactDragEvent<HTMLElement>, root: SessionInfo) {
+  const dataTransfer = event.dataTransfer;
+  if (!dataTransfer) return;
+  const title = root.name || root.firstMessage || root.id;
+  dataTransfer.effectAllowed = "copy";
+  dataTransfer.setData(SESSION_DRAG_MIME, sessionDragData({
+    id: root.id,
+    title,
+    cwd: root.cwd,
+    modified: root.modified,
+  }));
+  // A plain-text copy for any other drop target (an editor, a terminal).
+  dataTransfer.setData("text/plain", title);
+}
+
 const SessionRowView = memo(function SessionRowView({
   row,
   layout,
@@ -630,7 +537,6 @@ const SessionRowView = memo(function SessionRowView({
   confirming,
   menuOpen,
   handlers,
-  kanbanStatus,
 }: {
   row: SessionRow;
   layout: SidebarLayout;
@@ -641,7 +547,6 @@ const SessionRowView = memo(function SessionRowView({
   confirming: boolean;
   menuOpen: boolean;
   handlers: Handlers;
-  kanbanStatus: KanbanSessionInfo | null;
 }) {
   const { locale, t } = useI18n();
   const { family, context, status } = row;
@@ -707,12 +612,14 @@ const SessionRowView = memo(function SessionRowView({
   // the suffix that tells it from its source, never the suffix.
   const forkTitle = root.name && root.relation?.kind === "fork" ? splitForkSuffix(root.name) : null;
   const details = root.detailsPending ? "…" : t("sidebar.messagesCount", { count: root.messageCount });
-  // A flat row names its project: the list has no group header to say it.
-  const where = context === "flat" ? `${row.project.name} · ` : "";
-  const tooltip = `${title}\n${where}${details} · ${formatRelativeTime(root.modified, locale, nowDate)}${branch ? ` · ⑂ ${branch}` : ""}`;
+  // Rows outside their project's group name it: the status dots take the
+  // place of the name in the right column, so the tooltip says it too.
+  const projectPart = context === "pinned" || context === "recent" ? `${row.project.name} · ` : "";
+  const tooltip = `${title}\n${projectPart}${details} · ${formatRelativeTime(root.modified, locale, nowDate)}${branch ? ` · ⑂ ${branch}` : ""}`;
 
   // The right column says the one thing worth knowing: awaiting input, else
-  // running, else unread, else when (a pinned row names its project instead).
+  // running, else unread, else when (a pinned or recent row names its project
+  // instead).
   // An archived row shows its family's time like every row, never the archive
   // time: an old session archived today read as "just now" (#1351).
   // Nothing sits before the title, so it gets the room.
@@ -734,17 +641,8 @@ const SessionRowView = memo(function SessionRowView({
     meta = <span className="session-tree-unread" role="img" aria-label={t("sidebar.newSessionActivity")} />;
     metaState = " is-unread";
     metaTitle = t("sidebar.newActivity");
-  } else if (context === "pinned") {
+  } else if (context === "pinned" || context === "recent") {
     meta = <span className="session-tree-project">{row.project.name}</span>;
-  } else if (context === "flat") {
-    // The flat list has no group header: the row says which project it is
-    // in, beside the time that says when.
-    meta = (
-      <span className="session-tree-flat-meta">
-        <span className="session-tree-time">{formatShortRelativeTime(family.latestModified, locale, nowDate)}</span>
-        <span className="session-tree-project">{row.project.name}</span>
-      </span>
-    );
   } else {
     meta = formatShortRelativeTime(family.latestModified, locale, nowDate);
   }
@@ -769,18 +667,6 @@ const SessionRowView = memo(function SessionRowView({
           {branch}
         </span>
       )}
-      {kanbanStatus && (
-        <span
-          className="session-tree-kanban"
-          role="img"
-          aria-label={t("kanban.sidebarDot", { lane: kanbanStatus.laneName })}
-          title={t("kanban.sidebarDot", { lane: kanbanStatus.laneName })}
-        >
-          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <rect x="3" y="3" width="18" height="18" rx="2" /><path d="M9 3v18" /><path d="M15 3v12" />
-          </svg>
-        </span>
-      )}
       <span className={`session-tree-meta${metaState}`} title={metaTitle}>{meta}</span>
     </>
   );
@@ -790,6 +676,8 @@ const SessionRowView = memo(function SessionRowView({
       className={className}
       style={rowStyle(top, height)}
       data-row-key={row.key}
+      draggable={!status.transient}
+      onDragStart={(event) => startSessionDrag(event, root)}
       onClick={() => handlers.current.onSelectFamily(family)}
       onContextMenu={(event) => handlers.current.onRowContextMenu(row, event)}
     >
@@ -1020,7 +908,6 @@ const GroupRowView = memo(function GroupRowView({
   dragPhase,
   drag,
   handlers,
-  hasKanban,
 }: {
   row: Extract<SidebarRow, { kind: "group" }>;
   top: number;
@@ -1035,7 +922,6 @@ const GroupRowView = memo(function GroupRowView({
   dragPhase: "armed" | "dragging" | null;
   drag: GroupDragHandlers;
   handlers: Handlers;
-  hasKanban: boolean;
 }) {
   const { t } = useI18n();
   const { project, expanded } = row;
@@ -1100,22 +986,6 @@ const GroupRowView = memo(function GroupRowView({
         {!expanded && <ActivitySummary running={row.running} awaiting={row.awaiting} unread={row.unread} t={t} />}
       </button>
       <span className="session-tree-group-actions">
-        {hasKanban && (
-          <button
-            type="button"
-            className="session-tree-group-action"
-            aria-label={t("kanban.sidebarBoard", { name: project.name })}
-            title={t("kanban.sidebarBoard", { name: project.name })}
-            onClick={(event) => {
-              event.stopPropagation();
-              handlers.current.kanban?.onOpenBoard(project.root);
-            }}
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="3" y="3" width="18" height="18" rx="2" /><path d="M9 3v18" /><path d="M15 3v12" />
-            </svg>
-          </button>
-        )}
         <button
           type="button"
           className="session-tree-group-action"
@@ -1147,6 +1017,13 @@ const GroupRowView = memo(function GroupRowView({
   );
 });
 
+const RECENT_SECTION_LABELS = {
+  today: "sidebar.recentToday",
+  yesterday: "sidebar.recentYesterday",
+  week: "sidebar.recentWeek",
+  earlier: "sidebar.recentEarlier",
+} as const satisfies Record<RecentSection, string>;
+
 /** The rows with at most one control: section headers, "show more", footer links. */
 const PlainRowView = memo(function PlainRowView({
   row,
@@ -1165,57 +1042,23 @@ const PlainRowView = memo(function PlainRowView({
   const style = rowStyle(top, height);
 
   switch (row.kind) {
-    case "flat-section":
-      // A day bucket's header (today, yesterday, this week, earlier). Not a
-      // control: nothing folds, so it takes no focus. The hairline above it
-      // separates the bucket from the one before it; the first bucket, with
-      // nothing above it, takes none.
-      return (
-        <div
-          className={`session-tree-row session-tree-section${row.first ? " is-first" : ""}`}
-          style={style}
-          data-row-key={row.key}
-        >
-          <span className="session-tree-section-label">{t(`sidebar.recent.${row.section}`)}</span>
-          <span className="session-tree-section-count">· {row.count}</span>
-        </div>
-      );
-    case "flat-more":
-      return (
-        <div className="session-tree-row session-tree-more" style={style} data-row-key={row.key}>
-          {row.hidden > 0 && (
-            <button
-              type="button"
-              className="session-tree-more-toggle"
-              data-more-action="more"
-              onClick={(event) => onMoreAction(row.key, FLAT_MORE_KEY, "more", event.currentTarget)}
-            >
-              {t("sidebar.showMore", { count: row.hidden })}
-            </button>
-          )}
-          {row.canShowLess && (
-            <button
-              type="button"
-              className="session-tree-more-toggle"
-              data-more-action="less"
-              onClick={(event) => onMoreAction(row.key, FLAT_MORE_KEY, "less", event.currentTarget)}
-            >
-              {t("sidebar.showLess")}
-            </button>
-          )}
-        </div>
-      );
     case "pinned-header":
+    case "recent-header": {
+      // A date section is a section label like the pinned one, in its look.
+      const label = row.kind === "pinned-header" ? t("sidebar.pinned") : t(RECENT_SECTION_LABELS[row.section]);
       return (
         <div className="session-tree-row session-tree-pinned-header" style={style} data-row-key={row.key}>
           <button
             type="button"
             className="session-tree-pinned-toggle"
             aria-expanded={!row.collapsed}
-            onClick={() => handlers.current.onTogglePinned()}
+            onClick={() => {
+              if (row.kind === "pinned-header") handlers.current.onTogglePinned();
+              else handlers.current.onToggleRecentSection?.(row.section);
+            }}
           >
             <ChevronIcon size={12} strokeWidth={3} className={`session-tree-chevron${row.collapsed ? "" : " is-open"}`} />
-            <span className="session-tree-pinned-label">{t("sidebar.pinned")}</span>
+            <span className="session-tree-pinned-label">{label}</span>
             <span className="session-tree-pinned-count">· {row.count}</span>
             {row.collapsed && row.running > 0 && (
               <span
@@ -1244,6 +1087,7 @@ const PlainRowView = memo(function PlainRowView({
           </button>
         </div>
       );
+    }
     case "pinned-more":
     case "group-more": {
       const moreKey = row.kind === "pinned-more" ? PINNED_MORE_KEY : row.projectKey;
@@ -1307,15 +1151,6 @@ const PlainRowView = memo(function PlainRowView({
             <ArchiveIcon size={12} />
             <span className="session-tree-footer-label">{t("sidebar.archivedCount", { count: row.count })}</span>
             <ChevronIcon size={10} className="session-tree-footer-chevron" />
-          </button>
-        </div>
-      );
-    case "footer-search":
-      return (
-        <div className="session-tree-row session-tree-footer" style={style} data-row-key={row.key}>
-          <button type="button" className="session-tree-footer-button" onClick={() => handlers.current.onOpenTranscriptSearch()}>
-            <SearchIcon size={12} />
-            <span className="session-tree-footer-label">{t("sidebar.searchTranscripts")}</span>
           </button>
         </div>
       );

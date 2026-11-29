@@ -58,18 +58,21 @@ export interface AgentCommandResponse<T = unknown> {
 export async function sendAgentCommand<T = unknown>(
   sessionId: string,
   command: Record<string, unknown>,
+  options?: { signal?: AbortSignal },
 ): Promise<T> {
-  return (await sendAgentCommandResponse<T>(sessionId, command)).data;
+  return (await sendAgentCommandResponse<T>(sessionId, command, options)).data;
 }
 
 export async function sendAgentCommandResponse<T = unknown>(
   sessionId: string,
   command: Record<string, unknown>,
+  options?: { signal?: AbortSignal },
 ): Promise<AgentCommandResponse<T>> {
   const res = await fetch(`/api/agent/${encodeURIComponent(sessionId)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(command),
+    signal: options?.signal,
   });
   const body = (await res.json().catch(() => ({}))) as {
     success?: boolean;

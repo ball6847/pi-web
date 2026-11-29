@@ -2,8 +2,7 @@
 
 import { useEffect, useImperativeHandle, useLayoutEffect, useState, useCallback, useMemo, useRef, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref, type RefObject, type UIEvent as ReactUIEvent } from "react";
 import type { SessionInfo } from "@/lib/types";
-import type { KanbanSessionInfo } from "@/lib/kanban";
-import { getSessionFamily, listSessionFamilies, type SessionFamily, isHiddenRelation } from "@/lib/session-family";
+import { listSessionFamilies, type SessionFamily, isHiddenRelation } from "@/lib/session-family";
 import { clearDraft } from "@/lib/draft-store";
 import { dispatchSessionRowContextMenu } from "@/lib/session-row-context-menu";
 import { newSessionDeepLink, sessionDeepLink } from "@/lib/session-links";
@@ -13,18 +12,14 @@ import {
   adjacentProjectMove,
   archivedFamilyIds,
   buildArchiveRows,
-  buildFlatRows,
   buildSessionTree,
   effectiveGroupExpansion,
   familiesToArchive,
   familiesToDelete,
   familyIds,
-  FLAT_MORE_KEY,
   forgetKeptOpenGroups,
-  forgetForcedOpenGroups,
   forgetShownMoreOfFolded,
   isFamilyArchived,
-  isFamilyPinned,
   isGroupExpanded,
   keepOutgoingGroupOpen,
   locateSessionRow,
@@ -32,7 +27,10 @@ import {
   PINNED_MORE_KEY,
   showLessFamilies,
   showMoreFamilies,
-  shownMoreFor,
+  startOfLocalDay,
+  type RecentListInput,
+  type RecentSection,
+  type SidebarListMode,
   type SidebarProject,
   type SidebarRow,
 } from "@/lib/session-tree";
@@ -41,20 +39,21 @@ import {
   loadArchiveCollapsed,
   loadFilesCollapsed,
   loadGroupExpansion,
+  loadListMode,
   loadNonGitCwds,
   loadPinnedCollapsed,
+  loadRecentCollapsed,
   loadShowIgnoredFiles,
   loadSidebarTab,
-  loadSessionViewMode,
   rememberCwdGitStatus,
   saveArchiveCollapsed,
   saveFilesCollapsed,
   saveGroupExpansion,
+  saveListMode,
   savePinnedCollapsed,
+  saveRecentCollapsed,
   saveShowIgnoredFiles,
   saveSidebarTab,
-  saveSessionViewMode,
-  type SessionViewMode,
   type SidebarTab,
 } from "@/lib/sidebar-prefs";
 import {
@@ -101,34 +100,36 @@ import {
   UNREAD_SESSIONS_STORAGE_KEY,
   withoutReadMarks,
 } from "@/lib/unread-markers";
+import type { KanbanSessionInfo } from "@/lib/kanban";
 import { isPageAttended, subscribePageAttention } from "@/lib/user-attention";
 import { useFilesPlacement } from "@/hooks/useFilesPlacement";
 import { useI18n } from "@/hooks/useI18n";
-import { useIsMobile } from "@/hooks/useIsMobile";
+import { useIsMobile, useTouchRows } from "@/hooks/useIsMobile";
 import { useResizablePanel } from "@/hooks/useResizablePanel";
 import { useScrollbarVisibility } from "@/hooks/useScrollbarVisibility";
 import { useSessionUiState } from "@/hooks/useSessionUiState";
 import { archiveViewState, filesFoldState, useSidebarMotion } from "@/hooks/useSidebarMotion";
 import { DirectoryPicker } from "./DirectoryPicker";
-import { DismissButton } from "./DismissButton";
-import { FileExplorer, type FileExplorerHandle } from "./FileExplorer";
+import { FileExplorer, type FileExplorerHandle, type FileExplorerToast } from "./FileExplorer";
 import { PiWebTitle } from "./PiWebTitle";
 import { ProjectWorktreePicker, type ProjectWorktreePickerHandle, type WorktreeRemoval } from "./ProjectWorktreePicker";
 import { SessionSearch } from "./SessionSearch";
 import { SessionTree, sessionRowTitle, type SessionTreeReveal } from "./SessionTree";
-import { SidebarMenu, type SidebarMenuAnchor, type SidebarMenuItem } from "./SidebarMenu";
+import { SidebarMenu, SidebarMenuQuestion, type SidebarMenuAnchor, type SidebarMenuItem } from "./SidebarMenu";
 import { SidebarToast, type SidebarToastAction, type SidebarToastData } from "./SidebarToast";
 import {
   ArchiveIcon,
   ChangesIcon,
   CheckIcon,
   ChevronIcon,
+  ClockIcon,
   DotIcon,
   DotOutlineIcon,
   EyeIcon,
   FolderIcon,
-  GroupIcon,
-  ListIcon,
+  FolderOpenIcon,
+  FolderPlusIcon,
+  FileIcon,
   MessageIcon,
   MoreIcon,
   ForkIcon,
@@ -144,6 +145,7 @@ import {
   TrashIcon,
   UploadIcon,
 } from "./SidebarIcons";
+import { errorMessage } from "@/lib/errors";
 
 interface FileManagerAvailability {
   supported: boolean;
@@ -177,6 +179,7 @@ function ToolbarIconButton({
   pressed,
   expanded,
   controls,
+  menu,
   done,
   className,
   children,
@@ -191,6 +194,8 @@ function ToolbarIconButton({
   expanded?: boolean;
   /** The id of what it opens. */
   controls?: string;
+  /** It opens a menu (the Upload key's files or folder): `expanded` says whether it is open. */
+  menu?: boolean;
   /** Brief confirmation after an action (refresh). */
   done?: boolean;
   className?: string;
@@ -207,6 +212,7 @@ function ToolbarIconButton({
       aria-pressed={pressed}
       aria-expanded={expanded}
       aria-controls={controls}
+      aria-haspopup={menu ? "menu" : undefined}
       className={`sidebar-tool-button${pressed || expanded ? " is-active" : ""}${done ? " is-done" : ""}${className ? ` ${className}` : ""}`}
     >
       {children}
@@ -229,6 +235,8 @@ export interface SelectSessionOptions {
 interface Props {
   selectedSessionId: string | null;
   onSelectSession: (session: SessionInfo, isRestore?: boolean, entryId?: string, blockIndex?: number, options?: SelectSessionOptions) => void;
+  /** The row menu's "Insert into chat": the session joins the open composer as a chip. */
+  onInsertSessionReference?: (session: SessionInfo) => void;
   /** A side chat's search hit: its parent opens, then the side chat's tab. */
   onSelectSideChat: (session: SessionInfo) => void;
   /** projectKey: the target's project identity when it is known (a group's "+", the composer's bar). */
@@ -251,11 +259,14 @@ interface Props {
     projectKey?: string | null,
   ) => void;
   onOpenFile?: (filePath: string, fileName: string, options?: { sourceSessionId?: string | null; modeHint?: "diff" }) => void;
+  /** The explorer moved or renamed an entry (lexical paths, as tabs hold them). */
+  onFileEntryMoved?: (from: string, to: string) => void;
+  onFileEntryDeleted?: (path: string) => void;
   onOpenTerminal?: (cwd: string) => void;
   explorerRefreshKey?: number;
   onExplorerRefresh?: () => void;
   onAtMention?: (relativePath: string, isDir: boolean) => void;
-  onAtMentions?: (relativePaths: string[]) => void;
+  onAtMentions?: (entries: Array<{ path: string; isDir: boolean }>) => void;
   /** Fired when sessions that are not currently selected finish running.
    *  Lets the app play a cross-workspace completion tone. `since`: no earlier
    *  than the poll that last saw them running (a chime claim's bound, #1688). */
@@ -267,15 +278,8 @@ interface Props {
    */
   hiddenFinishedSessionIds?: Set<string>;
   onRunningSessionIdsChange?: (ids: Set<string>) => void;
-  /** The polled subset parked on an extension's dialog, reported the same way. */
-  onAwaitingInputSessionIdsChange?: (ids: Set<string>) => void;
-  /** The rows' new-activity set (this browser's own markers), reported the same way. */
-  onUnreadSessionIdsChange?: (ids: Set<string>) => void;
   onSessionsChange?: (sessions: SessionInfo[]) => void;
-  /**
-   * The Quick Open palette, for the toolbar's search button: the palette
-   * finds a session by its title, over every project.
-   */
+  /** The toolbar's search opens the Quick Open palette (ours). */
   onOpenQuickOpen?: () => void;
   /**
    * Kanban (mock, UI design phase): the project board's marker — the icon a
@@ -296,18 +300,6 @@ export interface SessionSidebarControl {
   /** Identity, then the sidebar's cwd, then `onNewSession`, as any new session. */
   startNewSessionIn(target: NewSessionTarget): void;
   /**
-   * The tree's focus: the active session's row, revealed (its group opened
-   * for the page) and focused. The chord that asks for it (Cmd/Ctrl+Shift+E,
-   * VSCode's "focus on explorer") lands there.
-   */
-  focusActiveSession(): void;
-  /**
-   * The session list's view: the project groups or the flat list of every
-   * session. The toolbar's button and the chord (Cmd/Ctrl+Shift+G) ask for
-   * it; the choice is kept per browser.
-   */
-  toggleSessionView(): void;
-  /**
    * Opens the folder picker; the validated folder goes to `onPicked`, which
    * decides whether to start there. Focus goes back to `returnFocusTo` when
    * the picker closes without moving the composer.
@@ -317,8 +309,15 @@ export interface SessionSidebarControl {
   openDefaultDirectoryForNewSession(onPicked: (target: NewSessionTarget) => void): void;
   /** Lists the worktrees of the sidebar's cwd again (the composer's worktree menu opening). */
   refreshWorktrees(): void;
+  /** Focus the tree's row of the active session (Cmd/Ctrl+Shift+E). */
+  focusActiveSession(): void;
+  /** The list's mode: the project groups or the recent list (Cmd/Ctrl+Shift+G). */
+  toggleSessionView(): void;
   /** Creates a worktree of `project` and lists it at once; the caller starts the session in it. */
   createWorktree(project: ProjectChoice, branch: string): Promise<{ path: string } | { error: string }>;
+  /** Opens a listed session as picking it from the list does (a side chat as
+   *  its parent's tab, as a search hit opens it); false when it is not listed. */
+  openSession(sessionId: string): boolean;
 }
 
 type WorktreeEntry = WorktreeChoice;
@@ -360,7 +359,9 @@ type SidebarMenuState =
   | { kind: "row"; row: SessionRow; anchor: SidebarMenuAnchor; opener: HTMLElement | null }
   | { kind: "group"; project: SidebarProject; olderCount: number; anchor: SidebarMenuAnchor; opener: HTMLElement; askDelete?: boolean }
   | { kind: "archive-group"; project: SidebarProject; anchor: SidebarMenuAnchor; opener: HTMLElement; askDelete?: boolean }
-  | { kind: "archive"; anchor: SidebarMenuAnchor; opener: HTMLElement; askDelete?: ArchiveDeleteScope };
+  | { kind: "archive"; anchor: SidebarMenuAnchor; opener: HTMLElement; askDelete?: ArchiveDeleteScope }
+  /** The files' Upload key: files, or a folder with its subfolders. */
+  | { kind: "upload"; anchor: SidebarMenuAnchor; opener: HTMLElement };
 
 /** The archive bar's deletes: every archived session, or those archived over 30 days ago. */
 type ArchiveDeleteScope = "all" | "old";
@@ -394,6 +395,7 @@ const SIDEBAR_HEADER_HEIGHT = 36;
 
 const SESSION_ACTION_LABEL_KEYS: Record<SessionMenuActionId, string> = {
   "open-new-tab": "sidebar.openInNewTab",
+  "insert-into-chat": "sidebar.insertIntoChat",
   pin: "sidebar.pin",
   unpin: "sidebar.unpin",
   rename: "sidebar.rename",
@@ -408,6 +410,7 @@ const SESSION_ACTION_LABEL_KEYS: Record<SessionMenuActionId, string> = {
 function sessionActionIcon(id: SessionMenuActionId): ReactNode {
   switch (id) {
     case "open-new-tab": return <OpenInNewTabIcon />;
+    case "insert-into-chat": return <MessageIcon />;
     case "pin": return <PinIcon />;
     case "unpin": return <PinOffIcon />;
     case "rename": return <PencilIcon />;
@@ -536,7 +539,7 @@ function useHeaderFit(ref: RefObject<HTMLElement | null>, labels: string): () =>
   const fit = useCallback(() => {
     const header = ref.current;
     if (!header) return;
-    for (const level of ["0", "1", "2", "3"]) {
+    for (const level of ["0", "1", "2"]) {
       header.dataset.fit = level;
       if (header.scrollWidth <= header.clientWidth) return;
     }
@@ -552,15 +555,47 @@ function useHeaderFit(ref: RefObject<HTMLElement | null>, labels: string): () =>
   return fit;
 }
 
+/**
+ * The start of the viewer's local day (lib/session-tree.ts
+ * startOfLocalDay()), moved on just after local midnight, and again when the
+ * page is shown: a sleeping laptop's timer may fire late or not at all.
+ */
+function useLocalDayStart(): number {
+  const [day, setDay] = useState(() => startOfLocalDay(Date.now()));
+  useEffect(() => {
+    let timer: number | undefined;
+    const update = () => {
+      const now = Date.now();
+      const start = startOfLocalDay(now);
+      setDay(start);
+      const tomorrow = new Date(start);
+      tomorrow.setDate(tomorrow.getDate() + 1);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(update, tomorrow.getTime() - now + 1000);
+    };
+    update();
+    const onVisible = () => { if (document.visibilityState === "visible") update(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, []);
+  return day;
+}
+
 /** A menu placed below (or above) a button, lined up with one of its edges. */
 function buttonAnchor(element: HTMLElement, align: "start" | "end"): SidebarMenuAnchor {
   const rect = element.getBoundingClientRect();
   return { kind: "rect", rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }, align };
 }
 
-export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSideChat, onNewSession, controlRef, onNewSessionContextChange, initialSessionId, initialSessionLinked, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onOpenFile, onOpenTerminal, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, onBackgroundTaskDone, hiddenFinishedSessionIds, onRunningSessionIdsChange, onAwaitingInputSessionIdsChange, onUnreadSessionIdsChange, onSessionsChange, onOpenQuickOpen, kanban }: Props) {
+export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSideChat, onNewSession, controlRef, onNewSessionContextChange, initialSessionId, initialSessionLinked, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onOpenFile, onFileEntryMoved, onFileEntryDeleted, onOpenTerminal, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, onInsertSessionReference, onBackgroundTaskDone, hiddenFinishedSessionIds, onRunningSessionIdsChange, onSessionsChange, onOpenQuickOpen, kanban }: Props) {
   const { t } = useI18n();
   const isMobile = useIsMobile();
+  // The session list's touch layout (tall rows, ⋯ always shown) follows a
+  // finger, not only a phone's width: the CSS row sizes' switch.
+  const touchRows = useTouchRows();
   const [allSessions, setAllSessions] = useState<SessionInfo[]>([]);
   // Tracked in a ref only: the version is compared against the polled value to
   // decide whether the list needs reloading, and no render reads it.
@@ -605,7 +640,6 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
   const [showIgnoredFiles, setShowIgnoredFiles] = useState(false);
   const [explorerRefreshDone, setExplorerRefreshDone] = useState(false);
   const [fileManager, setFileManager] = useState<FileManagerAvailability | null>(null);
-  const [fileManagerError, setFileManagerError] = useState<string | null>(null);
   const [runningSessionIds, setRunningSessionIds] = useState<Set<string>>(() => new Set());
   const [awaitingInputSessionIds, setAwaitingInputSessionIds] = useState<Set<string>>(() => new Set());
   // Sessions whose subagents can still report back with a run there: not done yet (#1434).
@@ -634,6 +668,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
   const detailsHydrationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const explorerRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fileExplorerRef = useRef<FileExplorerHandle>(null);
+  const uploadButtonRef = useRef<HTMLButtonElement>(null);
 
   // The files below the sessions (desktop, by default: both in view, a
   // separator between them, the files section foldable to its header row),
@@ -660,15 +695,12 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
   // (SHOW_MORE_STEP a click), the pinned section, the archive view.
   const [groupExpansion, setGroupExpansion] = useState<Readonly<Record<string, boolean>>>({});
   const [keptOpenGroups, setKeptOpenGroups] = useState<ReadonlySet<string>>(() => new Set());
-  // The groups a session pick opened for the page: they win over the saved
-  // choices, so a session picked in a folded project shows. The saved choice
-  // is not changed: the group folds again after a reload.
-  const [forcedOpenGroups, setForcedOpenGroups] = useState<ReadonlySet<string>>(() => new Set());
-  // How the session list is laid out: one group per project, or one flat
-  // list of every session cut into day buckets. The user's own choice.
-  const [sessionView, setSessionView] = useState<SessionViewMode>("project");
   const [moreShown, setMoreShown] = useState<Readonly<Record<string, number>>>({});
   const [pinnedCollapsed, setPinnedCollapsed] = useState(false);
+  // The list by project (groups) or by date across projects, and the date
+  // sections folded there; both per browser.
+  const [listMode, setListMode] = useState<SidebarListMode>("projects");
+  const [recentCollapsed, setRecentCollapsed] = useState<readonly RecentSection[]>([]);
   // True once the mount effect below has put the browser's folds back: set
   // in the same batch, so a render that has it has them too.
   const [sidebarPrefsRestored, setSidebarPrefsRestored] = useState(false);
@@ -700,14 +732,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
   // SessionTreeReveal. Held until the tree says it is done with it.
   const [treeReveal, setTreeReveal] = useState<SessionTreeReveal | null>(null);
   const treeRevealIdRef = useRef(0);
-  // The session picked in the tree (its row is already there: nothing to
-  // reveal), the session already revealed, and the chord's focus request.
-  // The pick whose folded group was opened for the page.
+  // The keyboard chord's focus request (Cmd/Ctrl+Shift+E): the reveal of the
+  // active session's row takes focus from wherever it is.
   const focusActiveRef = useRef(false);
   const [treeFocusRequest, setTreeFocusRequest] = useState(0);
-  // The tab switch, for the code above its own definition (the chord's
-  // focus request).
-  const switchTabRef = useRef<(tab: SidebarTab) => void>(() => {});
   const handleRevealHandled = useCallback((id: number) => {
     setTreeReveal((current) => (current?.id === id ? null : current));
   }, []);
@@ -724,6 +752,30 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
     toastIdRef.current += 1;
     setToast({ id: toastIdRef.current, message, ...(tail ? { tail } : {}), actions });
   }, []);
+  // The file explorer's notices (a move's Undo, an upload's result): the same
+  // toast, at the bottom of the files rather than the sessions. A question
+  // (Replace or Skip) waits for its answer: later notices queue behind it
+  // instead of replacing it, which would drop its upload unanswered.
+  const [fileToast, setFileToast] = useState<SidebarToastData | null>(null);
+  const fileQuestionShownRef = useRef(false);
+  const fileToastQueueRef = useRef<FileExplorerToast[]>([]);
+  const putFileToast = useCallback((next: FileExplorerToast | null) => {
+    fileQuestionShownRef.current = next?.question === true;
+    if (!next) {
+      setFileToast(null);
+      return;
+    }
+    toastIdRef.current += 1;
+    const sticky = next.sticky || next.question;
+    setFileToast({ id: toastIdRef.current, message: next.message, actions: next.actions ?? [], ...(sticky ? { sticky: true } : {}) });
+  }, []);
+  const showFileToast = useCallback((next: FileExplorerToast) => {
+    if (fileQuestionShownRef.current) fileToastQueueRef.current.push(next);
+    else putFileToast(next);
+  }, [putFileToast]);
+  const dismissFileToast = useCallback(() => {
+    putFileToast(fileToastQueueRef.current.shift() ?? null);
+  }, [putFileToast]);
   const [uiWriteFailures, setUiWriteFailures] = useState(0);
   const shownUiWriteFailuresRef = useRef(0);
   // Focus to hand to the files once they show (revealFiles): the control
@@ -894,7 +946,9 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
     const groups = loadGroupExpansion();
     if (Object.keys(groups).length > 0) setGroupExpansion(groups);
     if (loadPinnedCollapsed()) setPinnedCollapsed(true);
-    if (loadSessionViewMode() === "flat") setSessionView("flat");
+    if (loadListMode() === "recent") setListMode("recent");
+    const recentFolds = loadRecentCollapsed();
+    if (recentFolds.length > 0) setRecentCollapsed(recentFolds);
     const archiveFolds = loadArchiveCollapsed();
     if (archiveFolds.length > 0) setArchiveCollapsed(archiveFolds);
     if (loadFilesCollapsed()) setFilesCollapsed(true);
@@ -903,7 +957,9 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
     forgetRetiredSidebarKeys();
   }, []);
 
-  const loadSessions = useCallback(async (showLoading = false, force = false, summary = false): Promise<boolean> => {
+  // `alongside` runs in the same render as the new list, when it lands: the
+  // running poll's answer, so the two never show one state each.
+  const loadSessions = useCallback(async (showLoading = false, force = false, summary = false, alongside?: () => void): Promise<boolean> => {
     const loadId = ++sessionLoadIdRef.current;
     try {
       if (showLoading) setLoading(true);
@@ -921,6 +977,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
       if (loadId !== sessionLoadIdRef.current) return false;
       sessionListVersionRef.current = data.sessionListVersion;
       setAllSessions(data.sessions);
+      alongside?.();
       // A summary row whose file changed since the last scan is the only one
       // without its details; the others were checked against their file's stat.
       const needsDetails = data.sessions.some((session) => session.detailsPending === true);
@@ -1007,44 +1064,47 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
     return () => { cancelled = true; };
   }, []);
 
-  // A failure belongs to the project it happened on.
-  useEffect(() => {
-    setFileManagerError(null);
-  }, [selectedCwd, selectedCwdProp]);
-
-  /** Resolves true when it failed: the message is then in the files' body. */
-  const openInFileManager = useCallback(async (): Promise<boolean> => {
-    const dir = selectedCwd ?? selectedCwdProp;
-    if (!dir) return false;
+  /**
+   * Opens a folder (`cwd`: a project's menu) or shows a file or folder
+   * selected in its own (`reveal`: a file row's menu) in the OS file manager.
+   * Resolves the message to show where it was asked, or null.
+   */
+  const openInFileManager = useCallback(async (request: { cwd: string } | { reveal: string }): Promise<string | null> => {
     try {
       const res = await fetch("/api/open-in-explorer", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cwd: dir }),
+        body: JSON.stringify(request),
       });
-      if (res.ok) {
-        setFileManagerError(null);
-        return false;
-      }
+      if (res.ok) return null;
       const data = await res.json().catch(() => ({})) as { error?: string };
-      setFileManagerError(data.error ?? `HTTP ${res.status}`);
+      const code = data.error ?? `HTTP ${res.status}`;
+      return t(FILE_MANAGER_ERROR_KEYS[code] ?? code);
     } catch (error) {
-      setFileManagerError(error instanceof Error ? error.message : String(error));
+      return errorMessage(error);
     }
-    return true;
-  }, [selectedCwd, selectedCwdProp]);
+  }, [t]);
 
+  // Offered only where the server can raise a window for this browser (not
+  // from another computer, not on a platform without one).
+  const fileManagerPlatformName = fileManager?.supported ? fileManager.platform : null;
   const fileManagerLabel = t(
-    fileManager?.platform === "darwin"
+    fileManagerPlatformName === "darwin"
       ? "sidebar.openInFinder"
-      : fileManager?.platform === "win32"
+      : fileManagerPlatformName === "win32"
         ? "sidebar.openInExplorer"
         : "sidebar.openInFileManager",
   );
-  const fileManagerUnavailable = fileManager?.supported === false;
-  const fileManagerErrorMessage = fileManagerError
-    ? t(FILE_MANAGER_ERROR_KEYS[fileManagerError] ?? fileManagerError)
-    : null;
+  const fileManagerReveal = useMemo(() => fileManagerPlatformName === null ? undefined : {
+    label: t(
+      fileManagerPlatformName === "darwin"
+        ? "sidebar.showInFinder"
+        : fileManagerPlatformName === "win32"
+          ? "sidebar.showInExplorer"
+          : "sidebar.showInFileManager",
+    ),
+    reveal: (path: string) => openInFileManager({ reveal: path }),
+  }, [fileManagerPlatformName, openInFileManager, t]);
 
   // Persist unread markers so they survive a browser refresh before the user
   // has actually opened the completed session.
@@ -1120,9 +1180,18 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
         currentSuppressedCompletionSessionIdsRef.current = new Set(
           data.completionNotificationSuppressedSessionIds ?? [],
         );
-        setRunningSessionIds((previous) => sameIdsOr(previous, data.runningSessionIds ?? []));
-        setAwaitingInputSessionIds((previous) => sameIdsOr(previous, data.awaitingInputSessionIds ?? []));
-        setSubagentsActiveSessionIds((previous) => sameIdsOr(previous, data.subagentsActiveSessionIds ?? []));
+        // The answer's running sets, applied with the session list of the same
+        // moment: a run's end comes with a new list version (agent_end), and
+        // shown before that list, the session would be idle with the times
+        // of before its run.
+        let applied = false;
+        const applyRunning = () => {
+          if (applied || stopped || controller !== current) return;
+          applied = true;
+          setRunningSessionIds((previous) => sameIdsOr(previous, data.runningSessionIds ?? []));
+          setAwaitingInputSessionIds((previous) => sameIdsOr(previous, data.awaitingInputSessionIds ?? []));
+          setSubagentsActiveSessionIds((previous) => sameIdsOr(previous, data.subagentsActiveSessionIds ?? []));
+        };
         // Pins and archive changed in another window: reload them.
         noteUiRevision(data.sessionUiStateRevision);
         // The first summary may still be in flight (a cold disk): its version is
@@ -1131,8 +1200,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
         const summaryInFlight = summaryStartedAt !== null && Date.now() - summaryStartedAt < INITIAL_SUMMARY_WAIT_MS;
         if (!summaryInFlight && data.sessionListVersion !== sessionListVersionRef.current) {
           // Reuse the invalidated cache; forcing a scan would change the version again.
-          await loadSessions();
+          await loadSessions(false, false, false, applyRunning);
         }
+        // No list to wait for, or its load failed or was overtaken.
+        applyRunning();
       } catch {
         // Keep the last known state; the next visible-tab poll retries.
         outcome = current.signal.aborted ? "aborted" : "error";
@@ -1167,14 +1238,6 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
   useEffect(() => {
     onRunningSessionIdsChange?.(runningSessionIds);
   }, [onRunningSessionIdsChange, runningSessionIds]);
-
-  useEffect(() => {
-    onAwaitingInputSessionIdsChange?.(awaitingInputSessionIds);
-  }, [onAwaitingInputSessionIdsChange, awaitingInputSessionIds]);
-
-  useEffect(() => {
-    onUnreadSessionIdsChange?.(unreadSessionIds);
-  }, [onUnreadSessionIdsChange, unreadSessionIds]);
 
   useEffect(() => {
     onSessionsChange?.(allSessions);
@@ -1450,7 +1513,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
       });
       setSelectedCwd(data.cwd);
     } catch (e) {
-      setCustomPathError(e instanceof Error ? e.message : String(e));
+      setCustomPathError(errorMessage(e));
     } finally {
       setCustomPathValidating(false);
     }
@@ -1500,7 +1563,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
       setWtRefreshKey((k) => k + 1);
       return { path };
     } catch (e) {
-      return { error: e instanceof Error ? e.message : String(e) };
+      return { error: errorMessage(e) };
     }
   }, [t]);
 
@@ -1522,7 +1585,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
       setWtRefreshKey((k) => k + 1);
       return "removed";
     } catch (e) {
-      return { error: e instanceof Error ? e.message : String(e) };
+      return { error: errorMessage(e) };
     }
   }, [currentWorktreePath]);
 
@@ -1560,21 +1623,30 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
   const startNewSessionInRef = useRef(startNewSessionIn);
   startNewSessionInRef.current = startNewSessionIn;
 
-  // The view toggle, for the handle above (made once: it calls the newest
-  // closure).
-  const switchSessionViewRef = useRef<() => void>(() => {});
+  const openSessionRef = useRef<(sessionId: string) => boolean>(() => false);
+  openSessionRef.current = (sessionId) => {
+    const session = allSessions.find((item) => item.id === sessionId);
+    if (!session) return false;
+    if (session.relation?.kind === "side" && session.id !== selectedSessionId) onSelectSideChat(session);
+    else handleSelectSessionFromList(session);
+    return true;
+  };
 
-  // The chord's focus request: the tree's row of the active session, opened
-  // and focused (the sessions tab, where the tree is).
+  const switchTabRef = useRef<(tab: "sessions" | "files") => void>(() => {});
+  const focusTreeRef = useRef<() => void>(() => {});
+  const toggleListModeRef = useRef<() => void>(() => {});
   const focusActiveSession = useCallback(() => {
     if (!selectedSessionIdRef.current) return;
     switchTabRef.current("sessions");
     focusActiveRef.current = true;
     setTreeFocusRequest((request) => request + 1);
   }, []);
+  focusTreeRef.current = focusActiveSession;
+  toggleListModeRef.current = () => handleToggleListModeRef.current();
 
   useImperativeHandle(controlRef, () => ({
     startNewSessionIn: (target) => startNewSessionInRef.current(target),
+    openSession: (sessionId) => openSessionRef.current(sessionId),
     openFolderForNewSession: (onPicked, returnFocusTo) => {
       folderPickRef.current = onPicked;
       folderReturnFocusRef.current = returnFocusTo;
@@ -1588,14 +1660,9 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
     },
     refreshWorktrees,
     createWorktree,
-    focusActiveSession,
-    toggleSessionView: () => {
-      // The list's view is the sessions tab's: the tab comes first, so the
-      // change is what the user sees.
-      switchTabRef.current("sessions");
-      switchSessionViewRef.current();
-    },
-  }), [createWorktree, focusActiveSession, refreshWorktrees]);
+    focusActiveSession: () => focusTreeRef.current(),
+    toggleSessionView: () => toggleListModeRef.current(),
+  }), [createWorktree, refreshWorktrees]);
 
   // Header "+": a new session in the sidebar's current cwd (worktree).
   const handleNewSession = useCallback(() => {
@@ -1676,8 +1743,14 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
   // groups kept open for the page. Writes go to the saved choices alone
   // (saveGroupChoices).
   const shownGroupExpansion = useMemo(
-    () => effectiveGroupExpansion(groupExpansion, keptOpenGroups, forcedOpenGroups),
-    [groupExpansion, keptOpenGroups, forcedOpenGroups],
+    () => effectiveGroupExpansion(groupExpansion, keptOpenGroups),
+    [groupExpansion, keptOpenGroups],
+  );
+  // The recent list: the viewer's day and the folded date sections.
+  const today = useLocalDayStart();
+  const recentList = useMemo<RecentListInput>(
+    () => ({ today, collapsed: new Set(recentCollapsed) }),
+    [today, recentCollapsed],
   );
   const model = useMemo(() => buildSessionTree({
     sessions: allSessions,
@@ -1690,34 +1763,9 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
     groupExpansion: shownGroupExpansion,
     moreShown,
     pinnedCollapsed,
-  }), [allSessions, uiState, runningSessionIds, awaitingInputSessionIds, unreadSessionIds, selectedSessionId, currentProject, shownGroupExpansion, moreShown, pinnedCollapsed]);
-  // The flat "All sessions" view: every session in one list, cut into the day
-  // buckets (today, yesterday, this week, earlier). Its own model: no
-  // project groups, so no project order and no group choices.
-  const flatModel = useMemo(() => (sessionView === "flat" ? buildFlatRows({
-    sessions: allSessions,
-    uiState,
-    runningIds: runningSessionIds,
-    awaitingIds: awaitingInputSessionIds,
-    unreadIds: unreadSessionIds,
-    selectedSessionId,
-    currentProject,
-    moreShown: shownMoreFor(moreShown, FLAT_MORE_KEY),
-    pinnedMoreShown: shownMoreFor(moreShown, PINNED_MORE_KEY),
-    pinnedCollapsed,
-    now: new Date(),
-  }) : null), [sessionView, allSessions, uiState, runningSessionIds, awaitingInputSessionIds, unreadSessionIds, selectedSessionId, currentProject, moreShown, pinnedCollapsed]);
-  // The rows the tree shows: the groups, or the flat list.
-  const sessionRows = flatModel ? flatModel.rows : model.rows;
-
-  // The row a session's family shows in: the pinned band, its group, or the
-  // flat list.
-  const sessionRowKeyOf = useCallback((family: SessionFamily): string => {
-    // A pinned family's row is in the pinned band, in both views.
-    if (isFamilyPinned(family, uiState, runningSessionIds)) return `session:pinned:${family.root.id}`;
-    return sessionView === "flat" ? `session:flat:${family.root.id}` : `session:group:${family.root.id}`;
-  }, [sessionView, uiState, runningSessionIds]);
-
+    listMode,
+    recent: recentList,
+  }), [allSessions, uiState, runningSessionIds, awaitingInputSessionIds, unreadSessionIds, selectedSessionId, currentProject, shownGroupExpansion, moreShown, pinnedCollapsed, listMode, recentList]);
   // Built while the archive view is rendered, its way out included: it
   // leaves as it was, not empty.
   const archiveMounted = archiveMotion.archiveMounted;
@@ -1820,9 +1868,6 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
     setGroupExpansion(next);
     saveGroupExpansion(next);
     setKeptOpenGroups((kept) => forgetKeptOpenGroups(kept, keys));
-    // An explicit choice wins over a group a session pick opened: the user's
-    // own fold or unfold is the last word.
-    setForcedOpenGroups((forced) => forgetForcedOpenGroups(forced, keys));
     setMoreShown((shown) => forgetShownMoreOfFolded(shown, next, keys));
   }, []);
 
@@ -1836,11 +1881,11 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
     [],
   );
 
-  // A family's row where the tree shows it now (pinned, in its group, or in
-  // the open archive view), else the selected tab.
+  // A family's row where the tree shows it now (pinned, in its group, in the
+  // recent list, or in the open archive view), else the selected tab.
   const familyRowButton = useCallback((rootId: string): HTMLElement | null => {
     const panel = sessionsPanelRef.current;
-    for (const context of ["pinned", "group", "archive"]) {
+    for (const context of ["pinned", "group", "recent", "archive"]) {
       const key = CSS.escape(`session:${context}:${rootId}`);
       const button = panel?.querySelector<HTMLElement>(`[data-row-key="${key}"] .session-tree-main`);
       if (button && button.getClientRects().length > 0) return button;
@@ -1894,16 +1939,6 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
     setSidebarTab(tab);
     saveSidebarTab(tab);
   }, [stacked]);
-  switchTabRef.current = switchTab;
-
-  // The session list's layout: the project groups, or the flat list of every
-  // session. The user's own choice, kept per browser.
-  const switchSessionView = useCallback(() => {
-    const next: SessionViewMode = sessionView === "project" ? "flat" : "project";
-    setSessionView(next);
-    saveSessionViewMode(next);
-  }, [sessionView]);
-  switchSessionViewRef.current = switchSessionView;
 
   // Every fold and unfold goes through here (the toggle, revealFiles, the
   // file search, changes and upload keys, a file manager error), and moves;
@@ -2236,21 +2271,25 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
     openRevealRef.current = null;
     const focus = openRevealFocusRef.current;
     openRevealFocusRef.current = null;
-    // The flat list has no groups: its rows are keyed by the session itself.
-    const flatFamily = sessionView === "flat" ? getSessionFamily(allSessions, sessionId) : null;
-    const location = flatFamily
-      ? { rowKey: sessionRowKeyOf(flatFamily), projectKey: workspaceKeyOf(flatFamily.root), unfoldPinned: false, unfoldGroup: false }
-      : locateSessionRow({
-        sessions: allSessions,
-        uiState,
-        runningIds: runningSessionIds,
-        groupExpansion: shownGroupExpansion,
-        pinnedCollapsed,
-      }, sessionId);
+    const location = locateSessionRow({
+      sessions: allSessions,
+      uiState,
+      runningIds: runningSessionIds,
+      groupExpansion: shownGroupExpansion,
+      pinnedCollapsed,
+      listMode,
+      recent: recentList,
+    }, sessionId);
     if (!location) return;
     if (location.unfoldPinned) {
       setPinnedCollapsed(false);
       savePinnedCollapsed(false);
+    }
+    const unfoldRecent = location.unfoldRecent;
+    if (unfoldRecent) {
+      const next = recentCollapsed.filter((section) => section !== unfoldRecent);
+      setRecentCollapsed(next);
+      saveRecentCollapsed(next);
     }
     if (location.unfoldGroup) {
       const next = { ...groupExpansion };
@@ -2266,10 +2305,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
       rowKey: location.rowKey,
       block: "nearest",
       ...(focus?.sessionId === sessionId ? { takeFocusFrom: focus.takeFocusFrom } : {}),
-      ...(focusActiveRef.current && !focus ? { takeFocusFrom: () => true } : {}),
+      ...(focusActiveRef.current ? { takeFocusFrom: () => true } : {}),
     });
     focusActiveRef.current = false;
-  }, [selectedSessionId, allSessions, uiState, runningSessionIds, shownGroupExpansion, groupExpansion, pinnedCollapsed, loading, uiStateLoaded, sidebarPrefsRestored, mainTreeShown, saveGroupChoices, sessionView, sessionRowKeyOf, treeFocusRequest]);
+  }, [selectedSessionId, allSessions, uiState, runningSessionIds, shownGroupExpansion, groupExpansion, pinnedCollapsed, listMode, recentList, recentCollapsed, loading, uiStateLoaded, sidebarPrefsRestored, mainTreeShown, saveGroupChoices, treeFocusRequest]);
 
   // Fork (the row menu's F): the server copies the family's current branch
   // into a new session beside it (POST /api/sessions/[id]/fork) and leaves
@@ -2347,7 +2386,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
       openForkedRef.current(forked, row.key);
       showToast(message, [], tail);
     } catch (error) {
-      showToast(t("sidebar.forkFailed", { error: error instanceof Error ? error.message : String(error) }));
+      showToast(t("sidebar.forkFailed", { error: errorMessage(error) }));
     } finally {
       forkingIdsRef.current.delete(source.id);
     }
@@ -2369,6 +2408,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
     const { family } = row;
     switch (id) {
       case "open-new-tab": openFamilyInNewTab(family); break;
+      case "insert-into-chat": onInsertSessionReference?.(family.root); break;
       case "pin": setFamilyPinned(family, true); break;
       case "unpin": setFamilyPinned(family, false); break;
       case "rename": startRename(family); break;
@@ -2578,7 +2618,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
 
   // A row whose menu is open can leave the tree (archived or deleted in
   // another window): its menu goes with it.
-  const visibleRows = archiveView ? archiveRows : sessionRows;
+  const visibleRows = archiveView ? archiveRows : model.rows;
   useEffect(() => {
     if (menu?.kind === "row" && !visibleRows.some((row) => row.key === menu.row.key)) setMenu(null);
     if (menu?.kind === "archive-group" && !visibleRows.some((row) => row.key === `archive:${menu.project.key}`)) setMenu(null);
@@ -2590,8 +2630,6 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
     : null;
 
   const handleSelectFamily = useCallback((family: SessionFamily) => {
-    // A pick in the tree: its row is already there, and the reveal scrolls
-    // only as far as it must.
     handleSelectSessionFromList(family.root);
   }, [handleSelectSessionFromList]);
 
@@ -2628,15 +2666,41 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
   // decided at the click, by position, so a row that turns selected, unread
   // or running later never shifts it.
   const handleShowMore = useCallback((key: string) => {
-    const row = sessionRows.find((item) => (item.kind === "group-more" && item.projectKey === key)
-      || (item.kind === "pinned-more" && key === PINNED_MORE_KEY)
-      || (item.kind === "flat-more" && key === FLAT_MORE_KEY));
-    if (row?.kind !== "group-more" && row?.kind !== "pinned-more" && row?.kind !== "flat-more") return;
+    const row = model.rows.find((item) => (item.kind === "group-more" && item.projectKey === key)
+      || (item.kind === "pinned-more" && key === PINNED_MORE_KEY));
+    if (row?.kind !== "group-more" && row?.kind !== "pinned-more") return;
     setMoreShown((prev) => showMoreFamilies(prev, key, row.nextShown));
-  }, [sessionRows]);
+  }, [model.rows]);
   const handleShowLess = useCallback((key: string) => {
     setMoreShown((prev) => showLessFamilies(prev, key));
   }, []);
+
+  // The toolbar's Sort by date: the list switches between project groups and
+  // the recent list, and the open session's row is brought into view in the
+  // list it switched to, as when it was opened. Its cell is always there, so
+  // the row's widths never change with the view: on the files tab or over
+  // the archive view it shows the session list, as the recent one (as the
+  // search opens the sessions' where the files have none to offer).
+  const handleToggleListMode = () => {
+    const listInView = (stacked || sidebarTab === "sessions") && !archiveView;
+    const next: SidebarListMode = listInView && listMode === "recent" ? "projects" : "recent";
+    if (!listInView) {
+      switchTab("sessions");
+      if (archiveView) setArchiveView(false);
+    }
+    setListMode(next);
+    saveListMode(next);
+    openRevealRef.current = selectedSessionId;
+  };
+  const handleToggleListModeRef = useRef<() => void>(() => {});
+  handleToggleListModeRef.current = handleToggleListMode;
+  const handleToggleRecentSection = (section: RecentSection) => {
+    const next = recentCollapsed.includes(section)
+      ? recentCollapsed.filter((item) => item !== section)
+      : [...recentCollapsed, section];
+    setRecentCollapsed(next);
+    saveRecentCollapsed(next);
+  };
 
   const handleTogglePinned = () => {
     const next = !pinnedCollapsed;
@@ -2749,6 +2813,17 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
         shortcut: "T",
         onSelect: () => openProjectInNewTab(project),
       },
+      ...(fileManagerPlatformName === null ? [] : [{
+        type: "item" as const,
+        id: "open-in-file-manager",
+        label: fileManagerLabel,
+        icon: <FolderOpenIcon />,
+        onSelect: () => {
+          void openInFileManager({ cwd: project.root }).then((error) => {
+            if (error) showToast(error);
+          });
+        },
+      }]),
       { type: "separator", id: "separator-layout" },
       {
         type: "item",
@@ -2825,20 +2900,17 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
     onConfirm: () => void;
     onCancel: () => void;
   }): ReactNode => (
-    <div className="sidebar-menu-question">
-      <div className="sidebar-menu-header" title={headingTitle}>{heading}</div>
-      {notes.map((note) => <p key={note} className="sidebar-menu-question-text">{note}</p>)}
-      <div className="sidebar-menu-question-buttons">
-        <button type="button" className="sidebar-menu-question-confirm" disabled={count === 0} onClick={onConfirm}>
-          {t("sidebar.deleteCount", { count })}
-        </button>
-        {!isMobile && (
-          <button type="button" className="sidebar-menu-question-cancel" data-sidebar-menu-autofocus="" onClick={onCancel}>
-            {t("sidebar.cancel")}
-          </button>
-        )}
-      </div>
-    </div>
+    <SidebarMenuQuestion
+      heading={heading}
+      headingTitle={headingTitle}
+      notes={notes}
+      confirmLabel={t("sidebar.deleteCount", { count })}
+      confirmDisabled={count === 0}
+      cancelLabel={t("sidebar.cancel")}
+      sheet={isMobile}
+      onConfirm={onConfirm}
+      onCancel={onCancel}
+    />
   );
 
   const projectDeleteBody = (project: SidebarProject): ReactNode => {
@@ -2976,6 +3048,18 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
     menuItems = archiveGroupMenuItems(project);
     if (menu.askDelete) menuBody = archiveDeleteBody({ projectKey: project.key }, project);
     menuWidth = 248;
+  } else if (menu?.kind === "upload") {
+    menuLabel = t("sidebar.uploadFilesTitle");
+    // Picked from the menu's click, so the browser still opens its file dialog.
+    const pick = (kind: "files" | "folder") => {
+      // The upload's progress and summary are the tree's: a folded section opens.
+      if (stacked && filesCollapsed) setFilesSectionCollapsed(false);
+      fileExplorerRef.current?.openUploadPicker(kind);
+    };
+    menuItems = [
+      { type: "item", id: "upload-files", label: t("sidebar.uploadFiles"), icon: <FileIcon />, onSelect: () => pick("files") },
+      { type: "item", id: "upload-folder", label: t("sidebar.uploadFolder"), icon: <FolderIcon />, onSelect: () => pick("folder") },
+    ];
   } else if (menu?.kind === "archive") {
     menuTitle = t("sidebar.archived");
     menuLabel = t("sidebar.archiveActions");
@@ -2990,7 +3074,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
     : menu?.kind === "group" ? `group:${menu.project.key}`
     : menu?.kind === "archive-group" ? `archive:${menu.project.key}` : null;
 
-  const treeLayout = isMobile ? "mobile" : "desktop";
+  const treeLayout = touchRows ? "mobile" : "desktop";
   // Until pins and archive have loaded, archived rows would flash in.
   const treeLoading = loading || !uiStateLoaded;
   const treeProps = {
@@ -3006,6 +3090,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
     onShowMore: handleShowMore,
     onShowLess: handleShowLess,
     onTogglePinned: handleTogglePinned,
+    onToggleRecentSection: handleToggleRecentSection,
     onArchiveFamily: archiveFamily,
     onRestoreFamily: restoreFamily,
     onOpenRowMenu: openRowMenu,
@@ -3032,13 +3117,6 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
     onArchiveGroupMenu: handleArchiveGroupMenu,
     onOpenOtherProject: handleOpenOtherProject,
     onOpenArchive: () => openArchiveView(),
-    onOpenTranscriptSearch: () => {
-      // The full-text search, over every conversation's messages: the
-      // toolbar's search button opens the Quick Open palette, and this is
-      // where the search that reads the files still lives.
-      switchTab("sessions");
-      setSessionSearchOpen(true);
-    },
     // The archive view has no group rows: only the main tree's can be dragged.
     onMoveGroup: moveProject,
     kanban,
@@ -3065,6 +3143,9 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
   // sessions' search alone; the files section's header has the files'.
   const sessionsShown = stacked || sidebarTab === "sessions";
   const searchesFiles = !stacked && sidebarTab === "files" && explorerCwd !== null;
+  // Sort by date is pressed while the recent list is in view: not on the
+  // files tab, nor under the archive view.
+  const listModePressed = listMode === "recent" && sessionsShown && !archiveView;
   // What the toolbar row's widths depend on: New's label, and the tabs (the
   // chosen tab's label is bolder, the files tab carries the count). The
   // brand's text reports its own changes (fitHeader).
@@ -3084,40 +3165,39 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
     <ToolbarIconButton
       onClick={() => { if (explorerCwd) onOpenTerminal?.(explorerCwd); }}
       disabled={!explorerCwd || !onOpenTerminal}
-      title={`${t("terminal.open")} (${t("shortcut.toggleTerminal")})`}
+      title={t("terminal.open")}
     >
       <TerminalIcon size={keyIconSize} />
     </ToolbarIconButton>
   );
-  const fileManagerButton = (
-    <ToolbarIconButton
-      onClick={() => {
-        void openInFileManager().then((failed) => {
-          // Its failure shows in the files' body. Below the sessions this key
-          // is in the header row, there while the section is folded too: a
-          // folded section opens, else the message would wait unseen.
-          if (failed && stacked) setFilesSectionCollapsed(false);
-        });
-      }}
-      disabled={!explorerCwd || fileManagerUnavailable}
-      title={fileManagerUnavailable
-        ? t(fileManager?.reason === "remote" ? "sidebar.openInExplorerRemoteOnly" : "sidebar.openInExplorerUnsupported")
-        : fileManagerLabel}
-    >
-      <FolderIcon size={keyIconSize} />
-    </ToolbarIconButton>
-  );
   const uploadButton = (
     <ToolbarIconButton
+      ref={uploadButtonRef}
       onClick={() => {
-        // The upload's progress and summary are the tree's: a folded section opens.
-        if (stacked && filesCollapsed) setFilesSectionCollapsed(false);
-        fileExplorerRef.current?.openUploadPicker();
+        const opener = uploadButtonRef.current;
+        if (!opener) return;
+        setMenu((current) => (current?.kind === "upload" ? null : { kind: "upload", anchor: buttonAnchor(opener, "end"), opener }));
       }}
       disabled={!explorerCwd || explorerUploadBusy}
+      menu
+      expanded={menu?.kind === "upload"}
       title={t("sidebar.uploadFilesTitle")}
     >
       <UploadIcon size={keyIconSize} />
+    </ToolbarIconButton>
+  );
+  const newFolderButton = (
+    <ToolbarIconButton
+      onClick={() => {
+        if (stacked && filesCollapsed) setFilesSectionCollapsed(false);
+        // The new folder's row is in the tree: the changes view gives way.
+        setChangesCollapsed(true);
+        fileExplorerRef.current?.createFolder();
+      }}
+      disabled={!explorerCwd}
+      title={t("files.newFolder")}
+    >
+      <FolderPlusIcon size={keyIconSize} />
     </ToolbarIconButton>
   );
   const refreshButton = (
@@ -3202,10 +3282,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
       )}
       {/* One toolbar row, in the cells of the chat's top bar beside it (its
           line continues that bar's): Sessions | Files, then New and the
-          search of the tab in view. Only the two tabs are the tablist. With
-          the files below the sessions there is nothing to choose: the brand
-          stands there (the panel's anchor, the versions on a click), and
-          the search is the sessions'. */}
+          search of the tab in view, then Sort by date, always there. Only the two tabs are the tablist. With the files
+          below the sessions there is nothing to choose: the brand stands
+          there (the panel's anchor, the versions on a click), and the
+          search is the sessions'. */}
       <div ref={headerRef} className="sidebar-header">
         {stacked && <PiWebTitle onWidthChange={fitHeader} />}
         {!stacked && (
@@ -3255,40 +3335,40 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
           <PlusIcon size={12} />
           <span className="sidebar-new-label">{t("sidebar.new")}</span>
         </button>
-        {sessionsShown && (
-          <button
-            type="button"
-            className={`sidebar-view-toggle${sessionView === "flat" ? " is-active" : ""}`}
-            onClick={switchSessionView}
-            aria-pressed={sessionView === "flat"}
-            title={sessionView === "flat" ? t("sidebar.viewByProject") : t("sidebar.viewAllSessions")}
-            aria-label={sessionView === "flat" ? t("sidebar.viewByProject") : t("sidebar.viewAllSessions")}
-          >
-            {sessionView === "flat" ? <GroupIcon size={15} /> : <ListIcon size={15} />}
-          </button>
-        )}
         <button
           ref={searchButtonRef}
           type="button"
           onClick={() => {
-            // The files tab searches its files; the sessions tab opens the
-            // Quick Open palette, which finds a session by its title over
-            // every project (the search that reads the conversations
-            // themselves is the footer's).
+            // The search of the tab in view: the files tab's searches its
+            // files; without a folder there, it opens the sessions tab's.
             if (searchesFiles) {
               setFileSearchOpen((open) => !open);
               return;
             }
-            if (!sessionsShown) switchTab("sessions");
-            onOpenQuickOpen?.();
+            if (!sessionsShown) {
+              switchTab("sessions");
+              setSessionSearchOpen(true);
+              return;
+            }
+            setSessionSearchOpen((open) => !open);
           }}
-          title={searchesFiles ? t("sidebar.searchFiles") : t("sidebar.quickOpen")}
-          aria-label={searchesFiles ? t("sidebar.searchFiles") : t("sidebar.quickOpen")}
-          aria-expanded={searchesFiles ? fileSearchOpen : undefined}
-          aria-controls={searchesFiles ? "file-search-input" : undefined}
-          className={`sidebar-search-toggle${searchesFiles && fileSearchOpen ? " is-active" : ""}`}
+          title={searchesFiles ? t("sidebar.searchFiles") : t("sidebar.toggleSessionSearch")}
+          aria-label={searchesFiles ? t("sidebar.searchFiles") : t("sidebar.toggleSessionSearch")}
+          aria-expanded={searchesFiles ? fileSearchOpen : sessionSearchOpen}
+          aria-controls={searchesFiles ? "file-search-input" : "session-search-input"}
+          className={`sidebar-search-toggle${(searchesFiles ? fileSearchOpen : sessionSearchOpen) ? " is-active" : ""}`}
         >
           <SearchIcon size={16} />
+        </button>
+        <button
+          type="button"
+          className={`sidebar-search-toggle sidebar-list-mode-toggle${listModePressed ? " is-active" : ""}`}
+          aria-pressed={listModePressed}
+          aria-label={t("sidebar.listRecent")}
+          title={t("sidebar.listRecent")}
+          onClick={handleToggleListMode}
+        >
+          <ClockIcon size={15} />
         </button>
       </div>
 
@@ -3343,7 +3423,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
             <div className="sidebar-sessions-view" hidden={archiveMotion.mainHidden} inert={archiveMotion.mainInert}>
               <SessionTree
                 {...treeProps}
-                rows={sessionRows}
+                rows={model.rows}
                 emptyLabel={t("sidebar.noSessions")}
                 reveal={treeReveal}
                 onRevealHandled={handleRevealHandled}
@@ -3445,8 +3525,8 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
             </button>
             <div className="sidebar-files-keys" role="group" aria-label={t("sidebar.fileActions")}>
               {terminalButton}
-              {fileManagerButton}
               {uploadButton}
+              {newFolderButton}
               {refreshButton}
               {ignoredFilesButton()}
               {changesButton}
@@ -3516,8 +3596,8 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
             {!stacked && explorerCwd && (
               <div className="sidebar-files-actions" role="group" aria-label={t("sidebar.fileActions")}>
                 {onOpenTerminal && terminalButton}
-                {fileManagerButton}
                 {uploadButton}
+                {newFolderButton}
                 {refreshButton}
                 {ignoredFilesButton("sidebar-files-views-start")}
                 {changesButton}
@@ -3525,12 +3605,6 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
             )}
           </div>
 
-          {explorerCwd && fileManagerErrorMessage && (
-            <div role="alert" className="sidebar-files-error">
-              <span className="sidebar-files-error-text">{fileManagerErrorMessage}</span>
-              <DismissButton onClick={() => setFileManagerError(null)} title={t("files.dismissError")} />
-            </div>
-          )}
           {/* Mounted whenever there is a cwd, also while the tab or the folded
               section hides it, so the expanded tree, a search and an upload in
               progress survive a switch. */}
@@ -3540,6 +3614,11 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
                 ref={fileExplorerRef}
                 cwd={explorerCwd}
                 onOpenFile={onOpenFile ?? (() => {})}
+                onToast={showFileToast}
+                fileManager={fileManagerReveal}
+                mobile={isMobile}
+                onEntryMoved={onFileEntryMoved}
+                onEntryDeleted={onFileEntryDeleted}
                 refreshKey={explorerKey}
                 onAtMention={onAtMention}
                 onAtMentions={onAtMentions}
@@ -3553,6 +3632,12 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
             )}
           </div>
         </div>
+        <SidebarToast
+          toast={fileToast}
+          onDismiss={dismissFileToast}
+          dismissLabel={t("sidebar.dismiss")}
+          regionClassName="sidebar-files-toast-region"
+        />
       </div>
 
       <SidebarMenu
