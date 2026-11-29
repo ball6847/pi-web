@@ -1,7 +1,11 @@
+import { getBrowserStorage } from "./browser-storage";
+import { RECENT_SECTIONS, type RecentSection, type SidebarListMode } from "./session-tree";
+
 /**
  * Per-browser sidebar preferences: the active tab (sessions or files), the
  * user's explicit project group expand/collapse choices, the archive view's
- * folded projects, whether the pinned section is collapsed, whether the files section below the sessions is
+ * folded projects, whether the pinned section is collapsed, the session list's
+ * mode (by project or recent) and the recent list's folded date sections, whether the files section below the sessions is
  * collapsed, whether the files tab or section lists ignored files, whether the
  * Git changes panel shows a flat list or a folder tree, and the folders the
  * worktree listing last found outside git.
@@ -20,8 +24,9 @@ const GROUP_EXPANSION_STORAGE_KEY = "pi-web:sidebar-groups-v2";
 const LEGACY_GROUP_EXPANSION_STORAGE_KEY = "pi-web:sidebar-groups";
 const ARCHIVE_COLLAPSED_STORAGE_KEY = "pi-web:sidebar-archive-collapsed";
 const PINNED_COLLAPSED_STORAGE_KEY = "pi-web:sidebar-pins-collapsed";
+const LIST_MODE_STORAGE_KEY = "pi-web:sidebar-list-mode";
+const RECENT_COLLAPSED_STORAGE_KEY = "pi-web:sidebar-recent-collapsed";
 const SHOW_IGNORED_FILES_STORAGE_KEY = "pi-web:sidebar-files-show-ignored";
-const SESSION_VIEW_STORAGE_KEY = "pi-web:sidebar-session-view";
 const FILES_COLLAPSED_STORAGE_KEY = "pi-web:sidebar-files-collapsed";
 const CHANGES_VIEW_MODE_STORAGE_KEY = "pi-web:sidebar-changes-view-mode";
 const NON_GIT_CWDS_STORAGE_KEY = "pi-web:sidebar-non-git-cwds";
@@ -39,14 +44,6 @@ const MAX_NON_GIT_CWDS = 50;
 
 export type SidebarTab = "sessions" | "files";
 
-/**
- * How the session list is laid out: one group per project, or one flat list
- * of every session cut into day buckets. The flat list is the answer to
- * "which session was that?" when the project is not known; the groups are
- * the answer to "what did I do in this project?".
- */
-export type SessionViewMode = "project" | "flat";
-
 /** Flat list (default) or folder tree for the Git changes panel. */
 export type ChangesViewMode = "list" | "tree";
 
@@ -54,15 +51,6 @@ interface StorageLike {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem?(key: string): void;
-}
-
-function getBrowserStorage(): StorageLike | null {
-  if (typeof window === "undefined") return null;
-  try {
-    return window.localStorage;
-  } catch {
-    return null;
-  }
 }
 
 export function loadSidebarTab(storage: StorageLike | null = getBrowserStorage()): SidebarTab {
@@ -195,23 +183,42 @@ export function savePinnedCollapsed(
   }
 }
 
-/**
- * The session list's layout: the groups (the default) or the flat list.
- * The groups unless the browser saved the flat one.
- */
-export function loadSessionViewMode(storage: StorageLike | null = getBrowserStorage()): SessionViewMode {
-  if (!storage) return "project";
+/** The session list's mode: by project unless the browser saved the recent list. */
+export function loadListMode(storage: StorageLike | null = getBrowserStorage()): SidebarListMode {
+  if (!storage) return "projects";
   try {
-    return storage.getItem(SESSION_VIEW_STORAGE_KEY) === "flat" ? "flat" : "project";
+    return storage.getItem(LIST_MODE_STORAGE_KEY) === "recent" ? "recent" : "projects";
   } catch {
-    return "project";
+    return "projects";
   }
 }
 
-export function saveSessionViewMode(mode: SessionViewMode, storage: StorageLike | null = getBrowserStorage()): void {
+export function saveListMode(mode: SidebarListMode, storage: StorageLike | null = getBrowserStorage()): void {
   if (!storage) return;
   try {
-    storage.setItem(SESSION_VIEW_STORAGE_KEY, mode);
+    storage.setItem(LIST_MODE_STORAGE_KEY, mode);
+  } catch {
+    // Persistence is best-effort.
+  }
+}
+
+/** The recent list's folded date sections; open unless saved here. Unknown names are dropped. */
+export function loadRecentCollapsed(storage: StorageLike | null = getBrowserStorage()): RecentSection[] {
+  if (!storage) return [];
+  try {
+    const raw = storage.getItem(RECENT_COLLAPSED_STORAGE_KEY);
+    const value: unknown = raw === null ? [] : JSON.parse(raw);
+    if (!Array.isArray(value)) return [];
+    return RECENT_SECTIONS.filter((section) => value.includes(section));
+  } catch {
+    return [];
+  }
+}
+
+export function saveRecentCollapsed(sections: readonly RecentSection[], storage: StorageLike | null = getBrowserStorage()): void {
+  if (!storage) return;
+  try {
+    storage.setItem(RECENT_COLLAPSED_STORAGE_KEY, JSON.stringify(RECENT_SECTIONS.filter((section) => sections.includes(section))));
   } catch {
     // Persistence is best-effort.
   }

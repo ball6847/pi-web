@@ -15,44 +15,54 @@
  * Groups keep the stored project order (`projectOrder`): activity never moves
  * a project that has a place in it. Pinned projects come first, then the
  * rest; in each band the projects without a place come first.
+ *
+ * The recent list (`listMode: "recent"`) shows the same pinned section, then
+ * every project's other families in one list, newest first, under date
+ * sections, the running families on top (recentSectionOf(), pushRecentRows()).
  */
 
 import { getSessionFamily, listSessionFamilies, type SessionFamily } from "./session-family";
-import { sessionRecencySection, type SessionRecencySection } from "./session-recency";
 import { storedProjectName, type ProjectMovePosition, type SessionUiFamilyState, type SessionUiState } from "./session-ui-state-shared";
 import type { SessionInfo } from "./types";
 import { workspaceKeyOf } from "./workspace-memory";
 
 export type SidebarLayout = "desktop" | "mobile";
+/** Families grouped by project (the default), or one list across projects, newest first. */
+export type SidebarListMode = "projects" | "recent";
+/** The recent list's date sections, top to bottom. */
+export type RecentSection = "today" | "yesterday" | "week" | "earlier";
+export const RECENT_SECTIONS: readonly RecentSection[] = ["today", "yesterday", "week", "earlier"];
 export type SidebarRowKind =
   | "pinned-header" | "session" | "pinned-more" | "group" | "group-more" | "group-empty"
-  | "spacer" | "footer-open" | "footer-archived" | "footer-search" | "archive-group"
-  | "flat-section" | "flat-more";
+  | "recent-header" | "spacer" | "footer-open" | "footer-archived" | "archive-group";
+
+/**
+ * The sidebar's two row sizes, app/globals.css's --row-height and
+ * --row-height-compact ("mobile" is the touch layout: a phone or a coarse
+ * pointer, the CSS tokens' query).
+ */
+export const ROW_SIZES: Record<SidebarLayout, { regular: number; compact: number }> = {
+  desktop: { regular: 28, compact: 24 },
+  mobile: { regular: 44, compact: 36 },
+};
+
+function rowHeightsFor({ regular, compact }: { regular: number; compact: number }): Record<SidebarRowKind, number> {
+  return { "pinned-header": regular, session: regular, "pinned-more": compact, group: regular, "group-more": compact, "group-empty": regular, "recent-header": regular, spacer: 8, "footer-open": regular, "footer-archived": regular, "archive-group": regular };
+}
 
 /**
  * Per-kind row heights: one rhythm. Session rows, the section headers (a
- * project's, the pinned section's, the archive's projects), the empty
- * group's note and the footer are one height, 28px (44px on a phone, a
- * finger's minimum for the rows); only "show more" is a step shorter. A
+ * project's, the pinned section's, a date's, the archive's projects), the empty
+ * group's note and the footer are the regular size; "show more" is compact. A
  * spacer opens the list and parts the pinned section from the groups, one
  * group from the next and the groups from the footer.
  */
 export const SIDEBAR_ROW_HEIGHTS: Record<SidebarLayout, Record<SidebarRowKind, number>> = {
-  desktop: { "pinned-header": 28, session: 28, "pinned-more": 26, group: 28, "group-more": 26, "group-empty": 28, spacer: 8, "footer-open": 28, "footer-archived": 28, "footer-search": 28, "archive-group": 28, "flat-section": 28, "flat-more": 26 },
-  mobile: { "pinned-header": 44, session: 44, "pinned-more": 36, group: 44, "group-more": 36, "group-empty": 44, spacer: 8, "footer-open": 44, "footer-archived": 44, "footer-search": 44, "archive-group": 44, "flat-section": 44, "flat-more": 36 },
+  desktop: rowHeightsFor(ROW_SIZES.desktop),
+  mobile: rowHeightsFor(ROW_SIZES.mobile),
 };
 export const GROUP_VISIBLE_LIMIT = 6;
 export const PINNED_VISIBLE_LIMIT = 8;
-/**
- * The flat "All sessions" view's window: how many sessions it shows before
- * its "show more". A flat list has no group to hold a project's sessions
- * apart, so its window is one for the whole list; it is wide enough to cover
- * a day or two of work, narrow enough that a long history does not mount
- * hundreds of rows at once.
- */
-export const FLAT_VISIBLE_LIMIT = 30;
-/** `moreShown` entry for the flat view's "show more". */
-export const FLAT_MORE_KEY = "flat";
 /** How many more families each "show more" click reveals. */
 export const SHOW_MORE_STEP = 20;
 /** `moreShown` entry for the pinned section's "show more". */
@@ -64,23 +74,23 @@ export const PINNED_MORE_KEY = "pinned";
  */
 export interface SidebarProject { key: string; root: string; name: string; customName: string | null; pinned: boolean; current: boolean }
 export interface SidebarFamilyStatus { running: boolean; awaiting: boolean; unread: boolean; selected: boolean; transient: boolean }
+/** Where a session row is: the pinned section, its project's group, the recent list, the archive view. */
+export type SessionRowContext = "pinned" | "group" | "recent" | "archive";
 
 // A folded header's counts follow its rows' right column: a family awaiting
 // input counts as awaiting, not running.
 export type SidebarRow =
   | { kind: "pinned-header"; key: "pinned-header"; count: number; collapsed: boolean; running: number; awaiting: number; unread: number }
-  | { kind: "session"; key: string; family: SessionFamily; context: "pinned" | "group" | "archive" | "flat"; project: SidebarProject; status: SidebarFamilyStatus }
+  | { kind: "session"; key: string; family: SessionFamily; context: SessionRowContext; project: SidebarProject; status: SidebarFamilyStatus }
   | { kind: "pinned-more"; key: "pinned-more"; hidden: number; canShowLess: boolean; nextShown: number }
   | { kind: "group"; key: string; project: SidebarProject; expanded: boolean; running: number; awaiting: number; unread: number }
   | { kind: "group-more"; key: string; projectKey: string; hidden: number; canShowLess: boolean; nextShown: number }
   | { kind: "group-empty"; key: string; project: SidebarProject }
-  | { kind: "spacer"; key: "top-spacer" | "pinned-spacer" | "footer-spacer" | `group-spacer:${string}` | `flat-section-spacer:${string}` }
+  | { kind: "recent-header"; key: `recent:${RecentSection}`; section: RecentSection; count: number; collapsed: boolean; running: number; awaiting: number; unread: number }
+  | { kind: "spacer"; key: "top-spacer" | "pinned-spacer" | "footer-spacer" | `group-spacer:${string}` | `recent-spacer:${RecentSection}` }
   | { kind: "footer-open"; key: "footer-open" }
   | { kind: "footer-archived"; key: "footer-archived"; count: number }
-  | { kind: "footer-search"; key: "footer-search" }
-  | { kind: "archive-group"; key: string; project: SidebarProject; count: number; expanded: boolean }
-  | { kind: "flat-section"; key: string; section: SessionRecencySection; count: number; first: boolean }
-  | { kind: "flat-more"; key: "flat-more"; hidden: number; canShowLess: boolean; nextShown: number };
+  | { kind: "archive-group"; key: string; project: SidebarProject; count: number; expanded: boolean };
 
 export interface SessionTreeInput {
   /** The full catalog (allSessions), subagents included. */
@@ -101,6 +111,21 @@ export interface SessionTreeInput {
   /** Families revealed beyond the base limit by "show more", per projectKey or PINNED_MORE_KEY. */
   moreShown: Readonly<Record<string, number>>;
   pinnedCollapsed: boolean;
+  /** "projects" when omitted. */
+  listMode?: SidebarListMode;
+  /** The recent list's inputs: see RecentListInput. */
+  recent?: RecentListInput;
+}
+
+/**
+ * What the recent list needs besides the catalog and the flags. `today` is
+ * the start of the viewer's local day (startOfLocalDay()), so the sections
+ * follow the viewer's calendar.
+ */
+export interface RecentListInput {
+  today: number;
+  /** Sections folded to their header. */
+  collapsed: ReadonlySet<RecentSection>;
 }
 
 export interface SessionTreeModel {
@@ -222,42 +247,20 @@ export function keepOutgoingGroupOpen(
 
 /**
  * What the tree shows and every toggle reads: the saved choices over the
- * groups kept open for the page (keepOutgoingGroupOpen), over the groups a
- * session pick opened (forcedOpen). Returns `groupExpansion` itself while
- * none is kept open. Never saved: only explicit choices are.
- *
- * `forcedOpen` wins over a saved fold: the user asked for a session in that
- * project, so it shows. The saved fold is not changed — it folds again after
- * a reload, and an explicit choice made meanwhile (saveGroupChoices) drops
- * the group from the forced set.
+ * groups kept open for the page (keepOutgoingGroupOpen). Returns
+ * `groupExpansion` itself while none is kept open. Never saved: only
+ * explicit choices are.
  */
 export function effectiveGroupExpansion(
   groupExpansion: Readonly<Record<string, boolean>>,
   keptOpen: ReadonlySet<string>,
-  forcedOpen?: ReadonlySet<string>,
 ): Readonly<Record<string, boolean>> {
-  const forced = forcedOpen && forcedOpen.size > 0 ? forcedOpen : null;
-  if (keptOpen.size === 0 && !forced) return groupExpansion;
+  if (keptOpen.size === 0) return groupExpansion;
   // fromEntries defines own properties, so no key can reach the prototype.
   return Object.fromEntries([
     ...[...keptOpen].filter((key) => !Object.hasOwn(groupExpansion, key)).map((key) => [key, true] as const),
     ...Object.entries(groupExpansion),
-    ...(forced ? [...forced].map((key) => [key, true] as const) : []),
   ]);
-}
-
-/**
- * The forced groups without the ones an explicit choice now covers (`keys`;
- * null for a choice made for every group at once). Returns `forcedOpen`
- * itself when none of them was in it.
- */
-export function forgetForcedOpenGroups(forcedOpen: ReadonlySet<string>, keys: readonly string[] | null): ReadonlySet<string> {
-  if (forcedOpen.size === 0) return forcedOpen;
-  if (keys === null) return new Set();
-  if (!keys.some((key) => forcedOpen.has(key))) return forcedOpen;
-  const next = new Set(forcedOpen);
-  for (const key of keys) next.delete(key);
-  return next;
 }
 
 /**
@@ -350,7 +353,7 @@ function createProjectResolver(
 
 function sessionRow(
   family: SessionFamily,
-  context: "pinned" | "group" | "archive" | "flat",
+  context: SessionRowContext,
   project: SidebarProject,
   input: FamilyFlagsInput,
 ): SidebarRow {
@@ -442,6 +445,36 @@ export function showLessFamilies(moreShown: Readonly<Record<string, number>>, ke
   return next;
 }
 
+/** Local midnight of the day `time` falls on, in the viewer's time zone. */
+export function startOfLocalDay(time: number): number {
+  const date = new Date(time);
+  date.setHours(0, 0, 0, 0);
+  return date.getTime();
+}
+
+/** Local midnight `days` calendar days before `dayStart` (a DST day is not 24 hours). */
+function localDaysBefore(dayStart: number, days: number): number {
+  const date = new Date(dayStart);
+  date.setDate(date.getDate() - days);
+  return date.getTime();
+}
+
+/**
+ * A family's date section in the recent list: a running family is today's,
+ * it is active now; an idle one goes by its activity (`latestModified`, the
+ * time its row shows) against the viewer's local days: today, yesterday, the
+ * 7 days before today (yesterday apart), or earlier. An unparsable time is
+ * earlier.
+ */
+export function recentSectionOf(family: SessionFamily, runningIds: ReadonlySet<string>, today: number): RecentSection {
+  if (anyMemberIn(family, runningIds)) return "today";
+  const time = timeOf(family.latestModified);
+  if (time >= today) return "today";
+  if (time >= localDaysBefore(today, 1)) return "yesterday";
+  if (time >= localDaysBefore(today, 7)) return "week";
+  return "earlier";
+}
+
 /**
  * The "show more" row: how many families are still hidden, and whether
  * "show less" would fold anything back (only rows "show more" revealed; the
@@ -460,6 +493,8 @@ export function buildSessionTree(input: SessionTreeInput): SessionTreeModel {
 
   let archivedCount = 0;
   const pinnedFamilies: SessionFamily[] = [];
+  // Live families outside the pinned section, newest first: the recent list's.
+  const otherFamilies: SessionFamily[] = [];
   // Insertion order follows family activity (newest first).
   const projectFamilies = new Map<string, SessionFamily[]>();
   const projectActivity = new Map<string, number>();
@@ -480,6 +515,7 @@ export function buildSessionTree(input: SessionTreeInput): SessionTreeModel {
       pinnedFamilies.push(family);
       continue;
     }
+    otherFamilies.push(family);
     const list = projectFamilies.get(key);
     if (list) list.push(family);
     else projectFamilies.set(key, [family]);
@@ -557,6 +593,14 @@ export function buildSessionTree(input: SessionTreeInput): SessionTreeModel {
     .filter((project) => !rank.has(project.key) && recordable(project))
     .map((project) => project.key);
 
+  if (input.listMode === "recent" && input.recent) {
+    const shown = pushRecentRows(rows, otherFamilies, input, input.recent, (family) => resolver.get(familyProjectKey(family)));
+    if (shown) rows.push({ kind: "spacer", key: "footer-spacer" });
+    rows.push({ kind: "footer-open", key: "footer-open" });
+    if (archivedCount > 0) rows.push({ kind: "footer-archived", key: "footer-archived", count: archivedCount });
+    return { rows, projects: orderedProjects, archivedCount, unorderedKeysByBand, projectKeysToRecord };
+  }
+
   for (const [index, project] of orderedProjects.entries()) {
     // A gap between two groups, open or folded (#1338): headers right on the
     // rows above them read as one list.
@@ -583,121 +627,64 @@ export function buildSessionTree(input: SessionTreeInput): SessionTreeModel {
   if (orderedProjects.length > 0) rows.push({ kind: "spacer", key: "footer-spacer" });
   rows.push({ kind: "footer-open", key: "footer-open" });
   if (archivedCount > 0) rows.push({ kind: "footer-archived", key: "footer-archived", count: archivedCount });
-  // The transcripts' full-text search, below the list: the toolbar's search
-  // button opens the Quick Open palette (titles), and this is where the
-  // search that reads every conversation file still lives.
-  rows.push({ kind: "footer-search", key: "footer-search" });
 
   return { rows, projects: orderedProjects, archivedCount, unorderedKeysByBand, projectKeysToRecord };
 }
 
-/** What the flat "All sessions" view needs to build its rows. */
-export interface FlatTreeInput {
-  /** The full catalog (allSessions), subagents included. */
-  sessions: readonly SessionInfo[];
-  uiState: SessionUiState;
-  runningIds: ReadonlySet<string>;
-  /** Members parked on an extension's blocking dialog, a subset of runningIds. */
-  awaitingIds?: ReadonlySet<string>;
-  unreadIds: ReadonlySet<string>;
-  selectedSessionId: string | null;
-  /** projectFor(selectedCwd); the project's name, where a row shows it. */
-  currentProject: { key: string; root: string } | null;
-  /** Sessions the "show more" window has opened past the limit. */
-  moreShown: number;
-  /** The pinned band's own "show more" window. */
-  pinnedMoreShown: number;
-  /** The pinned band is folded (the user's own choice, shared with the grouped view). */
-  pinnedCollapsed: boolean;
-  /** The clock: the day buckets are the browser's own time zone. */
-  now: Date;
-}
-
 /**
- * The flat "All sessions" view: every session of the scope in one list, newest
- * first, cut into the day buckets (today, yesterday, this week, earlier).
+ * The recent list's rows: `families` (live, not pinned, newest first), the
+ * running ones on top, under one header per date section that has any (all
+ * of them Today's, recentSectionOf()), a spacer
+ * between two sections. A folded section keeps its header, with the counts
+ * its dots show. Every family shows: the rows are virtualized, and a date
+ * section has no "show more". Returns whether any section was added.
  *
- * A flat list has no group header, so a row carries its project on its own.
- * The pinned sessions keep their own band at the top (as in the grouped view)
- * and do not repeat in the day buckets.
- *
- * The same rules as the grouped view's groups: a session that runs, is
- * unread or is the selected one is never hidden by the window, and "show
- * more" opens it in steps of SHOW_MORE_STEP.
+ * Running families go by creation time (newest first), never by activity:
+ * their new messages never move them, and two runs never trade places under
+ * the pointer. The others go by activity, then creation time. A family moves
+ * to the top once when its run starts, and once when it ends, to the top of
+ * the idle ones: its last message is then the newest. That needs the list
+ * that has that message with the running set that has the run's end, which
+ * the sidebar applies in one render (its running poll).
  */
-export function buildFlatRows(input: FlatTreeInput): { rows: SidebarRow[]; archivedCount: number } {
-  const { uiState, runningIds } = input;
-  const resolver = createProjectResolver(uiState, input.currentProject);
-
-  let archivedCount = 0;
-  const pinnedFamilies: SessionFamily[] = [];
-  const ordinary: SessionFamily[] = [];
-
-  for (const family of listSessionFamilies(input.sessions)) {
-    if (isFamilyArchived(family, uiState, runningIds)) {
-      archivedCount++;
-      continue;
-    }
-    resolver.noteFamily(family);
-    if (isFamilyPinned(family, uiState, runningIds)) pinnedFamilies.push(family);
-    else ordinary.push(family);
-  }
-
-  const rows: SidebarRow[] = [{ kind: "spacer", key: "top-spacer" }];
-
-  if (pinnedFamilies.length > 0) {
-    const pinnedAt = (family: SessionFamily) => finiteNumber(familyEntry(uiState, family.root.id)?.pinnedAt) ?? 0;
-    const sorted = pinnedFamilies
-      .map((family, index) => ({ family, index }))
-      .sort((a, b) => compareDesc(pinnedAt(a.family), pinnedAt(b.family)) || a.index - b.index)
-      .map(({ family }) => family);
-    const { running, awaiting, unread } = activityCounts(sorted, input);
-    rows.push({ kind: "pinned-header", key: "pinned-header", count: sorted.length, collapsed: input.pinnedCollapsed, running, awaiting, unread });
-    if (!input.pinnedCollapsed) {
-      const { visible, revealed, nextShown } = visibleFamilies(sorted, PINNED_VISIBLE_LIMIT, input.pinnedMoreShown, input);
-      for (const family of visible) {
-        rows.push(sessionRow(family, "pinned", resolver.get(familyProjectKey(family)), input));
-      }
-      const more = moreRowState(sorted.length, visible.length, revealed);
-      if (more) rows.push({ kind: "pinned-more", key: "pinned-more", ...more, nextShown });
-    }
-    rows.push({ kind: "spacer", key: "pinned-spacer" });
-  }
-
-  // The day buckets, in the order the sessions arrive (newest first): a
-  // bucket starts where the last one ended.
-  const { visible, revealed, nextShown } = visibleFamilies(ordinary, FLAT_VISIBLE_LIMIT, input.moreShown, input);
-  const buckets = new Map<SessionRecencySection, SessionFamily[]>();
-  for (const family of visible) {
-    const section = sessionRecencySection(timeOf(family.latestModified), input.now);
-    const list = buckets.get(section);
+function pushRecentRows(
+  rows: SidebarRow[],
+  families: readonly SessionFamily[],
+  input: SessionTreeInput,
+  recent: RecentListInput,
+  projectOf: (family: SessionFamily) => SidebarProject,
+): boolean {
+  const sorted = families
+    .map((family, index) => ({
+      family,
+      index,
+      running: anyMemberIn(family, input.runningIds),
+      activity: timeOf(family.latestModified),
+      created: timeOf(family.root.created),
+    }))
+    .sort((a, b) => Number(b.running) - Number(a.running)
+      || (a.running ? 0 : compareDesc(a.activity, b.activity))
+      || compareDesc(a.created, b.created)
+      || a.index - b.index);
+  const bySection = new Map<RecentSection, SessionFamily[]>();
+  for (const { family } of sorted) {
+    const section = recentSectionOf(family, input.runningIds, recent.today);
+    const list = bySection.get(section);
     if (list) list.push(family);
-    else buckets.set(section, [family]);
+    else bySection.set(section, [family]);
   }
-  for (const [section, families] of buckets) {
-    // A gap above each bucket's header, and the hairline the header draws:
-    // a bucket's header right on the rows above it reads as one more row
-    // (#1338, the grouped view's rule for a group's header). The first
-    // bucket of the list has nothing above it, so it takes neither.
-    const first = rows.length === 1;
-    if (!first && rows[rows.length - 1].kind !== "spacer") rows.push({ kind: "spacer", key: `flat-section-spacer:${section}` });
-    rows.push({ kind: "flat-section", key: `flat-section:${section}`, section, count: families.length, first });
-    for (const family of families) {
-      rows.push(sessionRow(family, "flat", resolver.get(familyProjectKey(family)), input));
-    }
+  let shown = false;
+  for (const section of RECENT_SECTIONS) {
+    const sectionFamilies = bySection.get(section);
+    if (!sectionFamilies) continue;
+    if (shown) rows.push({ kind: "spacer", key: `recent-spacer:${section}` });
+    shown = true;
+    const collapsed = recent.collapsed.has(section);
+    rows.push({ kind: "recent-header", key: `recent:${section}`, section, count: sectionFamilies.length, collapsed, ...activityCounts(sectionFamilies, input) });
+    if (collapsed) continue;
+    for (const family of sectionFamilies) rows.push(sessionRow(family, "recent", projectOf(family), input));
   }
-  const more = moreRowState(ordinary.length, visible.length, revealed);
-  if (more) rows.push({ kind: "flat-more", key: "flat-more", ...more, nextShown });
-
-  rows.push({ kind: "spacer", key: "footer-spacer" });
-  rows.push({ kind: "footer-open", key: "footer-open" });
-  if (archivedCount > 0) rows.push({ kind: "footer-archived", key: "footer-archived", count: archivedCount });
-  // The transcripts' full-text search, below the list: the toolbar's search
-  // button opens the Quick Open palette (titles), and this is where the
-  // search that reads every conversation file still lives.
-  rows.push({ kind: "footer-search", key: "footer-search" });
-
-  return { rows, archivedCount };
+  return shown;
 }
 
 /**
@@ -1089,26 +1076,6 @@ export function revealScrollTop(
   return Math.max(0, top - Math.max(0, (viewportHeight - (bottom - top)) / 2));
 }
 
-/**
- * The scrollTop that brings row `index` just into view, at the nearer edge:
- * null when it is already in view. The keyboard's own scroll (an arrow key
- * moves the focus from row to row), which must not jump the list the way a
- * reveal's centring does.
- */
-export function scrollRowIntoView(
-  offsets: readonly number[],
-  index: number,
-  scrollTop: number,
-  viewportHeight: number,
-): number | null {
-  if (!Number.isInteger(index) || index < 0 || index >= offsets.length - 1) return null;
-  const top = offsets[index];
-  const bottom = offsets[index + 1];
-  if (top < scrollTop) return Math.max(0, top);
-  if (bottom > scrollTop + viewportHeight) return Math.max(0, bottom - viewportHeight);
-  return null;
-}
-
 /** Where the main tree shows a session's row (locateSessionRow()). */
 export interface SessionRowLocation {
   rowKey: string;
@@ -1117,6 +1084,8 @@ export interface SessionRowLocation {
   unfoldPinned: boolean;
   /** The row's group is folded by an explicit choice. */
   unfoldGroup: boolean;
+  /** The recent list's date section folded over the row, else null. */
+  unfoldRecent: RecentSection | null;
 }
 
 /**
@@ -1125,21 +1094,27 @@ export interface SessionRowLocation {
  * (a subagent or a side chat is its root's row), and what hides it now: the
  * pinned section folded, or the group folded on purpose. A group closed
  * only because its project is not the current one needs nothing: opening
- * a session makes its project current. Null when the main tree has no row
- * for it: not in the list (a fresh session not saved yet) or archived.
+ * a session makes its project current. In the recent list it is the row
+ * under its date section, which may be folded. Null when the main tree has
+ * no row for it: not in the list (a fresh session not saved yet) or archived.
  */
 export function locateSessionRow(
-  input: Pick<SessionTreeInput, "sessions" | "uiState" | "runningIds" | "groupExpansion" | "pinnedCollapsed">,
+  input: Pick<SessionTreeInput, "sessions" | "uiState" | "runningIds" | "groupExpansion" | "pinnedCollapsed" | "listMode" | "recent">,
   sessionId: string,
 ): SessionRowLocation | null {
   const family = getSessionFamily(input.sessions, sessionId);
   if (!family || isFamilyArchived(family, input.uiState, input.runningIds)) return null;
   const projectKey = familyProjectKey(family);
   if (isFamilyPinned(family, input.uiState, input.runningIds)) {
-    return { rowKey: `session:pinned:${family.root.id}`, projectKey, unfoldPinned: input.pinnedCollapsed, unfoldGroup: false };
+    return { rowKey: `session:pinned:${family.root.id}`, projectKey, unfoldPinned: input.pinnedCollapsed, unfoldGroup: false, unfoldRecent: null };
+  }
+  const recent = input.listMode === "recent" ? input.recent : undefined;
+  if (recent) {
+    const section = recentSectionOf(family, input.runningIds, recent.today);
+    return { rowKey: `session:recent:${family.root.id}`, projectKey, unfoldPinned: false, unfoldGroup: false, unfoldRecent: recent.collapsed.has(section) ? section : null };
   }
   const unfoldGroup = Object.hasOwn(input.groupExpansion, projectKey) && input.groupExpansion[projectKey] === false;
-  return { rowKey: `session:group:${family.root.id}`, projectKey, unfoldPinned: false, unfoldGroup };
+  return { rowKey: `session:group:${family.root.id}`, projectKey, unfoldPinned: false, unfoldGroup, unfoldRecent: null };
 }
 
 /** A reveal request is dropped once its row has missed this many rows updates, or this long after it was made. */
