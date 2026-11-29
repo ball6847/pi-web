@@ -3340,9 +3340,13 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
           type="button"
           onClick={() => {
             // The search of the tab in view: the files tab's searches its
-            // files; without a folder there, it opens the sessions tab's.
+            // files; on the sessions tab the Quick Open palette opens.
             if (searchesFiles) {
               setFileSearchOpen((open) => !open);
+              return;
+            }
+            if (onOpenQuickOpen) {
+              onOpenQuickOpen();
               return;
             }
             if (!sessionsShown) {
