@@ -19,6 +19,7 @@ import { resolveProject, type ProjectInfo } from "./worktree";
 import { readSubagentRun, SUBAGENT_META_TYPE } from "./subagents";
 import { readSideRelation } from "./side-session";
 import { checkSessionMembership, listSessionsIncremental, scanSessionFileInfo, type ScannedSessionInfo } from "./session-list-scanner";
+import { filterIgnoredSessions, loadIgnoreCwdPatterns } from "./session-ignore-patterns";
 import { SESSION_ID_PATTERN } from "./session-ui-state-shared";
 import { isRecord } from "./is-record";
 
@@ -294,7 +295,10 @@ export async function readSessionInfo(filePath: string): Promise<SessionInfo | n
 }
 
 async function loadAllSessions(): Promise<SessionInfo[]> {
-  return buildSessionList(await listSessionsIncremental());
+  return filterIgnoredSessions(
+    await buildSessionList(await listSessionsIncremental()),
+    await loadIgnoreCwdPatterns(),
+  );
 }
 
 /**
@@ -303,7 +307,10 @@ async function loadAllSessions(): Promise<SessionInfo[]> {
  * counts, names, and first messages afterwards.
  */
 export async function listSessionSummaries(): Promise<SessionInfo[]> {
-  return buildSessionList(await listSessionsIncremental({ deferDetails: true }));
+  return filterIgnoredSessions(
+    await buildSessionList(await listSessionsIncremental({ deferDetails: true })),
+    await loadIgnoreCwdPatterns(),
+  );
 }
 
 export async function listAllSessions(options: { force?: boolean; allowStale?: boolean } = {}): Promise<SessionInfo[]> {
