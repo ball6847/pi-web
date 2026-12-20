@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 
 /*
- * The session list's two views: the project groups and the flat list of
+ * The session list's two views: the project groups and the recent list of
  * every session, the keyboard that walks the rows, and the chord that puts
  * the focus on the active session's row.
  *
- * The flat list is the answer to "which session was that?" when the project
- * is not known: one list, cut into day buckets, every row naming its
+ * The recent list is the answer to "which session was that?" when the project
+ * is not known: one list, cut into day sections, every row naming its
  * project (the groups' headers are gone, so the row says it).
  */
 
@@ -18,21 +18,24 @@ async function focusedRowKey(page) {
 export async function checkSessionListViews(page) {
   const tree = page.locator(".session-tree-scroll");
   await tree.waitFor({ state: "visible" });
+  const modeToggle = page.locator(".sidebar-list-mode-toggle");
+  await modeToggle.waitFor({ state: "visible" });
+  // A previous run's choice persists: start from the project groups.
+  if ((await modeToggle.getAttribute("aria-pressed")) === "true") {
+    await modeToggle.click();
+  }
   // The groups: a project header per project.
   await page.locator(".session-tree-group-name").first().waitFor();
 
-  // The flat list: every session in one list, cut into day buckets, each
+  // The recent list: every session in one list, cut into day sections, each
   // row naming its project.
-  const toggle = page.locator(".sidebar-view-toggle");
-  await toggle.waitFor({ state: "visible" });
-  await toggle.click();
-  await page.locator(".session-tree-section-label").first().waitFor();
-  const sections = await page.locator(".session-tree-section-label").allTextContents();
-  assert.ok(sections.length > 0, "the flat list is cut into day buckets");
-  assert.ok(await page.locator(".session-tree-session").count() > 0, "the flat list shows sessions");
+  await modeToggle.click();
+  await page.locator('[data-row-key^="recent:"]').first().waitFor();
+  assert.ok(await page.locator(".session-tree-session").count() > 0, "the recent list shows sessions");
+  assert.equal(await page.locator(".session-tree-group-name").count(), 0, "the recent list has no group headers");
   assert.ok(
-    await page.locator(".session-tree-flat-meta .session-tree-project").count() > 0,
-    "a flat row names its project, since the list has no group header",
+    await page.locator(".session-tree-project").count() > 0,
+    "a recent row names its project, since the list has no group header",
   );
 
   // The keyboard: the arrow keys walk the rows.
@@ -66,16 +69,16 @@ export async function checkSessionListViews(page) {
   const focused = await focusedRowKey(page);
   assert.ok(focused?.startsWith("session:"), `the chord focuses a session row (${focused})`);
 
-  // The view's chord (Cmd/Ctrl+Shift+G): the flat list becomes the groups,
+  // The view's chord (Cmd/Ctrl+Shift+G): the recent list becomes the groups,
   // from the keyboard as well as from the toolbar's button.
-  assert.equal(await page.locator(".session-tree-section-label").count() > 0, true, "the flat list is on show");
+  assert.ok((await page.locator('[data-row-key^="recent:"]').count()) > 0, "the recent list is on show");
   await page.keyboard.press(process.platform === "darwin" ? "Meta+Shift+G" : "Control+Shift+G");
   await page.locator(".session-tree-group-name").first().waitFor();
-  assert.equal(await page.locator(".session-tree-section-label").count(), 0, "the chord brings the groups back");
+  assert.equal(await page.locator('[data-row-key^="recent:"]').count(), 0, "the chord brings the groups back");
 
   // The toolbar's search button opens the Quick Open palette, not the
   // sidebar's own search field.
-  await page.locator(".sidebar-search-toggle").click();
+  await page.locator(".sidebar-search-toggle:not(.sidebar-list-mode-toggle)").click();
   await page.waitForTimeout(300);
   assert.ok(await page.locator("[data-quick-open]").count() > 0, "the search button opens the palette");
   await page.keyboard.press("Escape");
