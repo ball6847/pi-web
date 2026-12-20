@@ -2265,7 +2265,9 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
       openRevealSessionIdRef.current = selectedSessionId;
       openRevealRef.current = selectedSessionId;
     }
-    const sessionId = openRevealRef.current;
+    // The focus chord re-arms the reveal of the open session: with no
+    // selection change pending there is nothing else to reveal.
+    const sessionId = openRevealRef.current ?? (focusActiveRef.current ? selectedSessionId : null);
     // What the tree waits for before it shows rows (treeLoading below), the folds, the tree on the page.
     if (!sessionId || loading || !uiStateLoaded || !sidebarPrefsRestored || !mainTreeShown) return;
     openRevealRef.current = null;

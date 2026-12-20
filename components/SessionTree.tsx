@@ -15,6 +15,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import type { KanbanSessionInfo } from "@/lib/kanban";
 import type { SessionFamily } from "@/lib/session-family";
 import { splitForkSuffix } from "@/lib/session-fork-name";
 import { MAX_PROJECT_NAME_LENGTH, type ProjectMovePosition } from "@/lib/session-ui-state-shared";
@@ -147,6 +148,14 @@ export interface SessionTreeProps {
   onArchiveGroupMenu?(project: SidebarProject, opener: HTMLElement): void;
   onOpenOtherProject(opener: HTMLElement): void;
   onOpenArchive(): void;
+  /**
+   * Kanban (mock, UI design phase): the board icon a project group header
+   * carries, and the marker sessions that have a board card carry.
+   */
+  kanban?: {
+    onOpenBoard(projectRoot: string): void;
+    sessionIndex: Map<string, KanbanSessionInfo>;
+  } | null;
   /** Scroll a row into view (and maybe focus it); see SessionTreeReveal. */
   reveal?: SessionTreeReveal | null;
   /** The reveal request with this id was scrolled to or dropped: the parent lets go of it. */
@@ -178,6 +187,17 @@ function isImeKey(event: ReactKeyboardEvent): boolean {
 function anchorOf(button: HTMLElement): SidebarMenuAnchor {
   const rect = button.getBoundingClientRect();
   return { kind: "rect", rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }, align: "end" };
+}
+
+/** The rows a keyboard can walk to: everything with a control. */
+function isFocusableRow(row: SidebarRow): boolean {
+  switch (row.kind) {
+    case "spacer":
+    case "group-empty":
+      return false;
+    default:
+      return true;
+  }
 }
 
 export function SessionTree(props: SessionTreeProps): ReactNode {
@@ -329,6 +349,8 @@ export function SessionTree(props: SessionTreeProps): ReactNode {
     tries: number;
     /** A reveal's rule for focus that is still on the page (see SessionTreeReveal). */
     takeFocusFrom?: (active: Element) => boolean;
+    /** Take the focus even if it survived elsewhere (an arrow key moves it). */
+    force?: boolean;
   } | null>(null);
   const handleMoreAction = useCallback((rowKey: string, key: string, action: "more" | "less", button: HTMLElement) => {
     const focus = document.activeElement === button;
@@ -384,8 +406,8 @@ export function SessionTree(props: SessionTreeProps): ReactNode {
     if (!target) return;
     const active = document.activeElement;
     // Focus that survived (the clicked button is still there) stays put,
-    // unless a reveal may take it from where it is.
-    if (active && active !== document.body && document.contains(active) && !target.takeFocusFrom?.(active)) {
+    // unless an arrow key moves it or a reveal may take it from where it is.
+    if (!target.force && active && active !== document.body && document.contains(active) && !target.takeFocusFrom?.(active)) {
       pendingFocusRef.current = null;
       return;
     }
@@ -402,7 +424,83 @@ export function SessionTree(props: SessionTreeProps): ReactNode {
     } else if (++target.tries > 2) {
       pendingFocusRef.current = null;
     }
-  }, [visibleIndices]);
+    // The reveal is a dependency too: a row that is already mounted does not
+    // change the visible rows, and the focus would wait for a change that
+    // never comes.
+  }, [visibleIndices, pendingReveal]);
+
+  // The rows a keyboard can walk to: everything with a control. The spacers
+  // and a group's empty note have none.
+  const focusableRowKeys = useMemo(() => rows.filter(isFocusableRow).map((row) => row.key), [rows]);
+
+  // The focus goes to a row's control, once it is mounted: a row outside the
+  // window is scrolled to first (at the nearer edge, the way a keyboard
+  // walks a list), and the focus follows in the commit that mounts it.
+  const focusRow = useCallback((rowKey: string) => {
+    const root = scrollRef.current;
+    const row = root?.querySelector(`[data-row-key="${CSS.escape(rowKey)}"]`) ?? null;
+    const button = row?.querySelector<HTMLElement>("a[href], button");
+    if (button) {
+      button.focus({ preventScroll: true });
+      return;
+    }
+    const index = rows.findIndex((item) => item.key === rowKey);
+    const element = scrollRef.current;
+    if (element && index >= 0) {
+      const next = revealScrollTop(offsets, index, element.scrollTop, element.clientHeight);
+      if (next !== null) {
+        element.scrollTop = next;
+        setScrollTop(next);
+      }
+    }
+    pendingFocusRef.current = { rowKey, fallbackKey: rowKey, tries: 0, force: true };
+  }, [rows, offsets]);
+
+  // The keyboard's own scroll: an arrow key moves the focus from row to row,
+  // Home and End jump to the ends, and the left and right arrows fold and
+  // unfold a group.
+  const handleTreeKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.metaKey || event.ctrlKey || event.altKey || isImeKey(event)) return;
+    const target = event.target as HTMLElement | null;
+    // A field in the tree (a rename) keeps its own keys.
+    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+    const key = event.key;
+    // `j` and `k` walk the list like the arrows do (vim): the tree has the
+    // focus only when the explorer chord put it there, so the letters stay
+    // the user's text everywhere else.
+    const isDown = key === "ArrowDown" || key === "j";
+    const isUp = key === "ArrowUp" || key === "k";
+    if (!isDown && !isUp && key !== "Home" && key !== "End" && key !== "ArrowLeft" && key !== "ArrowRight") return;
+    const focused = target?.closest("[data-row-key]") ?? null;
+    // The tree has the focus (a row's control): a key pressed elsewhere on
+    // the page is not the tree's.
+    if (!focused) return;
+    // A row that is renaming or confirming keeps its keys: its own controls
+    // are what the keyboard is for there.
+    if (focused.classList.contains("is-confirming") || focused.classList.contains("is-renaming")) return;
+    const currentKey = focused.getAttribute("data-row-key");
+    event.preventDefault();
+    if (key === "ArrowLeft" || key === "ArrowRight") {
+      // A group header folds and unfolds; every other row ignores them.
+      if (!currentKey || !currentKey.startsWith("group:")) return;
+      const row = rows.find((item) => item.kind === "group" && item.key === currentKey);
+      if (!row || row.kind !== "group") return;
+      if ((key === "ArrowRight") === row.expanded) return;
+      handlersRef.current.onToggleGroup(row.project.key, false);
+      return;
+    }
+    const keys = focusableRowKeys;
+    if (keys.length === 0) return;
+    const currentIndex = currentKey === null ? -1 : keys.indexOf(currentKey);
+    let targetIndex: number;
+    if (key === "Home") targetIndex = 0;
+    else if (key === "End") targetIndex = keys.length - 1;
+    else if (currentIndex < 0) targetIndex = isDown ? 0 : keys.length - 1;
+    else targetIndex = (currentIndex + (isDown ? 1 : -1) + keys.length) % keys.length;
+    const targetKey = keys[targetIndex];
+    if (targetKey === currentKey) return;
+    focusRow(targetKey);
+  }, [rows, focusableRowKeys, focusRow]);
 
   const hasTreeRows = rows.some((row) => row.kind === "session" || row.kind === "group" || row.kind === "archive-group");
   const showEmpty = !loading && !error && emptyLabel !== null && !hasTreeRows;
@@ -429,6 +527,7 @@ export function SessionTree(props: SessionTreeProps): ReactNode {
         onScroll={handleScroll}
         onFocus={handleFocus}
         onBlur={handleBlur}
+        onKeyDown={handleTreeKeyDown}
         onPointerDownCapture={groupDrag.onPointerDownCapture}
         onClickCapture={groupDrag.onClickCapture}
       >
@@ -453,6 +552,7 @@ export function SessionTree(props: SessionTreeProps): ReactNode {
                     confirming={row.family.root.id === confirmDeleteRootId}
                     menuOpen={menuOpen}
                     handlers={handlersRef}
+                    kanbanStatus={handlersRef.current.kanban?.sessionIndex.get(row.family.root.id) ?? null}
                   />
                 );
               }
@@ -474,6 +574,7 @@ export function SessionTree(props: SessionTreeProps): ReactNode {
                     dragPhase={dragView?.projectKey === row.project.key ? dragView.phase : null}
                     drag={groupDrag.handlers}
                     handlers={handlersRef}
+                    hasKanban={handlersRef.current.kanban !== null}
                   />
                 );
               }
@@ -537,6 +638,7 @@ const SessionRowView = memo(function SessionRowView({
   confirming,
   menuOpen,
   handlers,
+  kanbanStatus,
 }: {
   row: SessionRow;
   layout: SidebarLayout;
@@ -547,6 +649,7 @@ const SessionRowView = memo(function SessionRowView({
   confirming: boolean;
   menuOpen: boolean;
   handlers: Handlers;
+  kanbanStatus: KanbanSessionInfo | null;
 }) {
   const { locale, t } = useI18n();
   const { family, context, status } = row;
@@ -665,6 +768,18 @@ const SessionRowView = memo(function SessionRowView({
         <span className="session-tree-branch">
           <BranchIcon size={10} className="session-tree-branch-icon" />
           {branch}
+        </span>
+      )}
+      {kanbanStatus && (
+        <span
+          className="session-tree-kanban"
+          role="img"
+          aria-label={t("kanban.sidebarDot", { lane: kanbanStatus.laneName })}
+          title={t("kanban.sidebarDot", { lane: kanbanStatus.laneName })}
+        >
+          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="2" /><path d="M9 3v18" /><path d="M15 3v12" />
+          </svg>
         </span>
       )}
       <span className={`session-tree-meta${metaState}`} title={metaTitle}>{meta}</span>
@@ -908,6 +1023,7 @@ const GroupRowView = memo(function GroupRowView({
   dragPhase,
   drag,
   handlers,
+  hasKanban,
 }: {
   row: Extract<SidebarRow, { kind: "group" }>;
   top: number;
@@ -922,6 +1038,7 @@ const GroupRowView = memo(function GroupRowView({
   dragPhase: "armed" | "dragging" | null;
   drag: GroupDragHandlers;
   handlers: Handlers;
+  hasKanban: boolean;
 }) {
   const { t } = useI18n();
   const { project, expanded } = row;
@@ -986,6 +1103,22 @@ const GroupRowView = memo(function GroupRowView({
         {!expanded && <ActivitySummary running={row.running} awaiting={row.awaiting} unread={row.unread} t={t} />}
       </button>
       <span className="session-tree-group-actions">
+        {hasKanban && (
+          <button
+            type="button"
+            className="session-tree-group-action"
+            aria-label={t("kanban.sidebarBoard", { name: project.name })}
+            title={t("kanban.sidebarBoard", { name: project.name })}
+            onClick={(event) => {
+              event.stopPropagation();
+              handlers.current.kanban?.onOpenBoard(project.root);
+            }}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="2" /><path d="M9 3v18" /><path d="M15 3v12" />
+            </svg>
+          </button>
+        )}
         <button
           type="button"
           className="session-tree-group-action"
