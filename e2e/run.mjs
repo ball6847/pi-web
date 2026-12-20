@@ -538,7 +538,7 @@ try {
       await checkFilesPlacement(page);
       console.log("PASS: files below the sessions by default, tabs from Settings and back");
       await checkSessionListViews(page);
-      console.log("PASS: the session list's flat view, the keyboard that walks it, and the chord that focuses it");
+      console.log("PASS: the session list's recent view, the keyboard that walks it, and the chord that focuses it");
       await checkModelDiscovery(page);
     }
     await checkModelContext(page);

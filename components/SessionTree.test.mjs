@@ -669,6 +669,61 @@ test("group headers draw nothing for a drag while idle", () => {
   assert.doesNotMatch(html, /draggable/);
 });
 
+test("Kanban marks the family row's own card, not a child's independent card", () => {
+  const root = session("parent");
+  const child = session("child", { relation: { kind: "subagent", parentSessionId: root.id, profile: "x", description: "", status: "completed" } });
+  const model = buildSessionTree({
+    sessions: [root, child],
+    uiState: { version: 1, revision: 0, sessions: {}, projects: {} },
+    runningIds: new Set(), unreadIds: new Set(), selectedSessionId: child.id,
+    currentProject: { key: "/work/app", root: "/work/app" },
+    groupExpansion: {}, moreShown: {}, pinnedCollapsed: false,
+  });
+  assert.deepEqual(model.rows.filter((row) => row.kind === "session").map((row) => row.family.root.id), [root.id]);
+  const sessionIndex = new Map([
+    [root.id, { laneName: "Plan" }],
+    [child.id, { laneName: "Implement" }],
+  ]);
+  const props = { rows: model.rows, kanban: { sessionIndex, onOpenBoard: noop } };
+  const row = rowMarkup(render(props), "session:group:parent");
+  assert.match(row, /On board · Plan/);
+  assert.doesNotMatch(row, /On board · Implement/);
+  sessionIndex.delete(root.id);
+  assert.doesNotMatch(rowMarkup(render(props), "session:group:parent"), /session-tree-kanban/);
+});
+
+test("a carded project's header carries its board button", () => {
+  const kanban = { sessionIndex: new Map(), onOpenBoard: noop };
+  const header = rowMarkup(render({ rows: [groupRow()], kanban }), "group:/work/app");
+  assert.match(header, /aria-label="Open app's board"/);
+  assert.match(header, /session-tree-group-action/);
+  assert.doesNotMatch(rowMarkup(render({ rows: [groupRow()], kanban: null }), "group:/work/app"), /sidebarBoard|Open app's board/);
+});
+
+test("the tree walks rows from the keyboard", () => {
+  // The scroll container owns the keys: one handler, next to the focus tracking.
+  assert.match(source, /onBlur=\{handleBlur\}\n\s*onKeyDown=\{handleTreeKeyDown\}/);
+  assert.match(source, /const focusableRowKeys = useMemo\(\(\) => rows\.filter\(isFocusableRow\)/);
+  assert.match(source, /const focusRow = useCallback\(\(rowKey: string\) => \{/);
+  // Arrows and j/k walk, Home and End jump.
+  assert.match(source, /const isDown = key === "ArrowDown" \|\| key === "j";/);
+  assert.match(source, /const isUp = key === "ArrowUp" \|\| key === "k";/);
+  assert.match(source, /key !== "Home" && key !== "End" && key !== "ArrowLeft" && key !== "ArrowRight"/);
+  // Left and right fold and unfold the focused group.
+  assert.match(source, /handlersRef\.current\.onToggleGroup\(row\.project\.key, false\);/);
+});
+
+test("rename and confirm rows keep their own keys", () => {
+  // A rename is a field, a confirm its own dialog: the tree's walk skips both.
+  assert.match(source, /A field in the tree \(a rename\) keeps its own keys\./);
+  assert.match(source, /target\.tagName === "INPUT" \|\| target\.tagName === "TEXTAREA"/);
+  assert.match(source, /is-confirming"\) \|\| focused\.classList\.contains\("is-renaming/);
+  const renaming = rowMarkup(render({ rows: [sessionRow(session("r"))], renamingRootId: "r" }), "session:group:r");
+  assert.match(renaming, /<input/);
+  const confirming = rowMarkup(render({ rows: [sessionRow(session("c"))], confirmDeleteRootId: "c" }), "session:group:c");
+  assert.match(confirming, /session-tree-confirm-text/);
+});
+
 test("SessionTree.tsx has no RegExp lookbehind (Safari 16.2)", () => {
   assert.doesNotMatch(source, /\(\?<[=!]/, "no RegExp lookbehind (Safari 16.2)");
 });
