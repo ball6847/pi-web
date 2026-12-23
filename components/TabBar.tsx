@@ -11,7 +11,8 @@ export interface Tab {
   id: string;
   label: string;
   filePath: string;
-  kind?: "terminal" | "agent" | "card" | "side";
+  /** No kind: a file. `card`: a kanban card detail. `extension`: a long-lived extension UI (LongLivedUiTab). */
+  kind?: "terminal" | "agent" | "card" | "side" | "extension";
   closing?: boolean;
   sourceSessionId?: string | null;
   initialDisplayMode?: FileViewerDisplayMode;
@@ -135,7 +136,6 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, onReorderTa
               minWidth: 80,
               flexShrink: 0,
               userSelect: "none",
-              transition: "background 0.1s, color 0.1s",
               boxShadow: dropTarget?.id === tab.id ? `inset ${dropTarget.after ? "-2px" : "2px"} 0 var(--accent)` : undefined,
             }}
           >
@@ -156,9 +156,14 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, onReorderTa
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <rect x="3" y="4" width="18" height="16" rx="2" /><line x1="9" y1="4" x2="9" y2="20" /><line x1="15" y1="4" x2="15" y2="20" />
                 </svg>
+              ) : tab.kind === "extension" ? (
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M10 3h4v3a2 2 0 1 0 4 0V3h3v7h-3a2 2 0 1 0 0 4h3v7h-7v-3a2 2 0 1 0-4 0v3H3v-7h3a2 2 0 1 0 0-4H3V3h7z" />
+                </svg>
               ) : getFileIcon(tab.label, 13)}
             </span>
             <span
+              dir="auto"
               style={{
                 overflow: "hidden",
                 textOverflow: "ellipsis",
@@ -186,7 +191,6 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, onReorderTa
                 cursor: "pointer",
                 padding: 0,
                 flexShrink: 0,
-                transition: "background 0.1s, color 0.1s",
               }}
               title={`${t(tab.kind === "terminal" ? "terminal.close" : "i18n.close")} (${t("shortcut.closePanelTab")})`}
                aria-label={`${t(tab.kind === "terminal" ? "terminal.close" : "i18n.close")} ${tab.label}`}

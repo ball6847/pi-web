@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { resolveSessionPath } from "@/lib/session-reader";
-import { startRpcSession, getRpcSession, setRpcSessionTools } from "@/lib/rpc-manager";
+import { startRpcSession, getRpcSession, evictStaleRpcSession, setRpcSessionTools } from "@/lib/rpc-manager";
 import { attachNewSessionCard } from "@/lib/kanban-store";
+import { shortenText } from "@/lib/text-cut";
 import type { KanbanAttachOutcome } from "@/lib/kanban-types";
 import type { KanbanSessionCardPick } from "@/lib/kanban-shared";
 
@@ -26,7 +27,7 @@ function parseKanbanPick(value: unknown): KanbanSessionCardPick | undefined {
 function firstMessageTitle(message: unknown, fallback: string): string {
   const text = typeof message === "string" ? message.trim() : "";
   if (!text) return fallback;
-  return text.length > SESSION_TITLE_MAX ? `${text.slice(0, SESSION_TITLE_MAX)}…` : text;
+  return text.length > SESSION_TITLE_MAX ? shortenText(text, SESSION_TITLE_MAX) : text;
 }
 
 /**
@@ -48,7 +49,7 @@ async function attachPickedCard(cwd: string, sessionId: string, title: string, p
 }
 import { cwdMissingBody, missingCwdFromBody } from "@/lib/missing-cwd";
 import { EXTENSION_REPORTED_CODE } from "@/lib/agent-client";
-import { errorMessage } from "@/lib/errors";
+import { errorMessage, httpErrorStatus, refusal } from "@/lib/errors";
 
 // POST /api/agent/[id] - Send a command to an existing session
 export async function POST(
@@ -60,7 +61,9 @@ export async function POST(
   let promptAccepted = false;
 
   try {
-    const body = await req.json() as { type: string; [key: string]: unknown };
+    const body = await req.json().catch(() => {
+      throw refusal("Request body must be JSON", 400);
+    }) as { type: string; [key: string]: unknown };
     commandType = typeof body.type === "string" ? body.type : undefined;
     // A composer's first prompt carries its "Track on board" pick. It belongs to
     // this route, not to pi's command handler.
@@ -71,9 +74,14 @@ export async function POST(
       requestedToolNames !== undefined
       && (!Array.isArray(requestedToolNames) || requestedToolNames.some((name) => typeof name !== "string"))
     ) {
-      throw new Error("toolNames must be an array of strings");
+      throw refusal("toolNames must be an array of strings", 400);
     }
     const toolNames = requestedToolNames as string[] | undefined;
+
+    // A command that writes hangs its entry off the wrapper's leaf, so a wrapper the file has
+    // moved past (the pi CLI appended to this session and quit) must go first: it would orphan
+    // what the CLI wrote since, and the page would regress to the point it last wrote (#2075).
+    evictStaleRpcSession(id, body.type);
 
     // Fast path: already-running session
     const existing = getRpcSession(id);
@@ -120,7 +128,6 @@ export async function POST(
   } catch (error) {
     // Read by its fields: the wrapper that threw may come from another route's bundle.
     const missingCwd = missingCwdFromBody(error);
-    const status = (error as { status?: number })?.status;
     return NextResponse.json({
       error: errorMessage(error),
       ...(missingCwd ? cwdMissingBody(missingCwd) : {}),
@@ -128,7 +135,7 @@ export async function POST(
       ...(commandType === "prompt" && !promptAccepted
         ? { code: "prompt_rejected", accepted: false }
         : {}),
-    }, { status: status === 404 ? status : 500 });
+    }, { status: httpErrorStatus(error) });
   }
 }
 
@@ -150,6 +157,6 @@ export async function GET(
     if (new URL(req.url).searchParams.get("systemPrompt") === "0") delete state.systemPrompt;
     return NextResponse.json({ running: true, state });
   } catch (error) {
-    return NextResponse.json({ error: String(error) }, { status: 500 });
+    return NextResponse.json({ error: errorMessage(error) }, { status: httpErrorStatus(error) });
   }
 }
