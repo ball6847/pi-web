@@ -19,6 +19,7 @@
 import { fuzzyMatchTerm, fuzzyTierRank, type FuzzyTier } from "./fuzzy";
 import { sessionRecencySection, type SessionRecencySection } from "./session-recency";
 import { getFileName } from "./file-paths";
+import { shortenText } from "./text-cut";
 import { sessionDisplayTitle } from "./session-fork-name";
 import type { SessionInfo } from "./types";
 import { workspaceKeyOf } from "./workspace-memory";
@@ -92,11 +93,11 @@ export function quickOpenTitleWindow(
   // session); only when none is does the window move to the match.
   const inside = positions.filter((position) => position < width);
   if (inside.length) {
-    return { text: `${title.slice(0, width)}…`, positions: inside };
+    return { text: shortenText(title, width + 1), positions: inside };
   }
   const outside = positions.find((position) => position >= width - 12);
   if (outside === undefined) {
-    return { text: `${title.slice(0, width)}…`, positions: inside };
+    return { text: shortenText(title, width + 1), positions: inside };
   }
   const start = Math.max(0, outside - 12);
   const end = Math.min(title.length, start + width);

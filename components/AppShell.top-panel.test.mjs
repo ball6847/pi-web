@@ -29,6 +29,7 @@ function makeContext(overrides = {}) {
     router: { replace() {} },
     workspaceKeyOf: (value) => value.projectKey ?? value.cwd,
     useCallback: (callback) => callback,
+    noteSessionNavigation() {},
     focusComposerWhenReady() {},
     changeFileWorkspace() {},
     invalidateWorkspaceRestore() {},
@@ -80,45 +81,7 @@ test("a restore leaves the panel as it is", () => {
 });
 
 
-
-// The outside-close effect: a pointerdown outside the panel and the top bar
-// closes it, one inside either does not (top-bar buttons toggle it themselves).
-const commentStart = source.indexOf("// A top-panel dropdown is a picker");
-const effectStart = source.indexOf("useEffect(() => {", commentStart);
-const effectEnd = source.indexOf("}, [activeTopPanel]);", effectStart) + "}, [activeTopPanel]);".length;
-assert.notEqual(commentStart, -1, "outside-close comment not found");
-assert.ok(effectEnd > effectStart, "outside-close effect not found");
-const effectSource = source.slice(effectStart, effectEnd).replace(/;\s*$/, "");
-
-function runOutsideClose(composedPath) {
-  let onPointerDown = null;
-  const context = vm.createContext({
-    activeTopPanel: "agents",
-    useEffect: (fn) => { fn(); },
-    document: {
-      addEventListener: (type, fn) => { onPointerDown = fn; },
-      removeEventListener() {},
-    },
-    topPanelRef: { current: "panel-node" },
-    topBarRef: { current: "top-bar-node" },
-    setActiveTopPanel: (value) => {
-      context.activeTopPanel = typeof value === "function" ? value(context.activeTopPanel) : value;
-    },
-  });
-  vm.runInContext(stripTypeScriptTypes(`(${effectSource})`), context);
-  assert.ok(onPointerDown, "the effect registered a document listener");
-  onPointerDown({ composedPath: () => composedPath });
-  return context;
-}
-
-test("a pointerdown outside the panel closes it", () => {
-  assert.equal(runOutsideClose(["chat-input-node", "body"]).activeTopPanel, null);
-});
-
-test("a pointerdown inside the panel keeps it open", () => {
-  assert.equal(runOutsideClose(["row-node", "panel-node", "body"]).activeTopPanel, "agents");
-});
-
-test("a pointerdown on the top bar keeps the panel open for its toggle button", () => {
-  assert.equal(runOutsideClose(["agents-button", "top-bar-node", "body"]).activeTopPanel, "agents");
-});
+// Outside-close lives in lib/top-panel-dismiss.ts since the upstream split
+// (the bar's DOM holds the buttons and the open panel, so "outside" is one
+// composedPath check against the bar); lib/top-panel-dismiss.test.mjs covers
+// it, including the Debug exception.
