@@ -414,7 +414,7 @@ export function CardMenu({
               border: "none",
               borderRadius: 5,
               background: "none",
-              color: entry.danger ? "#dc2626" : dim ? "var(--text-dim)" : "var(--text)",
+              color: entry.danger ? "var(--danger)" : dim ? "var(--text-dim)" : "var(--text)",
               opacity: entry.disabled && !entry.danger ? 0.55 : 1,
               cursor: entry.disabled ? "default" : "pointer",
               fontSize: 12,
@@ -1917,9 +1917,9 @@ function BoardNotice({ error, onRetry }: { error: string; onRetry(): void }) {
         minHeight: 30,
         padding: "0 12px",
         fontSize: 11.5,
-        color: "#dc2626",
-        background: "color-mix(in srgb, #dc2626 8%, var(--bg))",
-        borderBottom: "1px solid color-mix(in srgb, #dc2626 30%, var(--border))",
+        color: "var(--danger)",
+        background: "color-mix(in srgb, var(--danger) 8%, var(--bg))",
+        borderBottom: "1px solid color-mix(in srgb, var(--danger) 30%, var(--border))",
       }}
     >
       <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t("kanban.loadFailed")}</span>
