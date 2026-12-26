@@ -24,7 +24,7 @@ test("a session pick puts the caret in the composer", () => {
 });
 
 test("a new session puts the caret in the fresh composer", () => {
-  const body = callbackBody("handleNewSession", "hydrateSelectedSession");
+  const body = callbackBody("handleNewSession", "handleSessionCreated");
   assert.match(
     body,
     /if \(!newSessionBarFocusRef\.current\) focusComposerWhenReady\(\)/,
