@@ -931,6 +931,7 @@ export async function startRpcSession(
     const webPlugins = new WebPluginHost(eventBus);
     // Before any wrapper exists: an extension's footer reads the git branch as it is created.
     await prepareGitBranchSource();
+    process.env.PI_WEB_ACTIVE ??= "1";
     const services = await createAgentSessionServices({
       cwd: sessionCwd,
       agentDir,

@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { useI18n } from "@/hooks/useI18n";
 import { usePrimaryModifier } from "@/hooks/usePrimaryModifier";
 import { altModifierLabel } from "@/lib/keyboard-platform";
+import { isLetterKey } from "@/hooks/useKeyboardShortcuts";
 import { formatRelativeTime, formatShortRelativeTime } from "@/lib/i18n/format";
 import { quickOpenTitleWindow, type QuickOpenGroup, type QuickOpenHit, type QuickOpenScope } from "@/lib/quick-open";
 
@@ -205,12 +206,12 @@ export function QuickOpen({
         // to type a character (`AltGr+j` writes `€`), so it is left alone.
         if (!event.altKey || event.ctrlKey || event.metaKey) return;
         if (typeof event.getModifierState === "function" && event.getModifierState("AltGraph")) return;
-        if (event.key === "j") {
+        if (isLetterKey(event, "j")) {
           event.preventDefault();
           move(1);
           return;
         }
-        if (event.key === "k") {
+        if (isLetterKey(event, "k")) {
           event.preventDefault();
           move(-1);
         }

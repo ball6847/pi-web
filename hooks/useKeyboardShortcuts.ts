@@ -71,37 +71,44 @@ export function isNewSessionShortcut(event: {
 export interface PanelShortcutEvent {
   key: string;
   code?: string | null;
+  getModifierState?: (key: string) => boolean;
   ctrlKey: boolean;
   metaKey: boolean;
   altKey: boolean;
   shiftKey: boolean;
 }
 
-/**
- * Whether the key is the letter `b`, whatever the layout says.
- *
- * The letter decides (`event.key`), so the shortcut follows the keyboard: a
- * Dvorak user presses the key that types `b`. The physical key (`code`) is the
- * fallback for the layouts that report a dead key (macOS `Option`+letter), as
- * `isNewSessionShortcut()` does for `Ctrl+Alt+N`. `code` alone is never
- * enough: Windows reports AltGr as Ctrl+Alt, and a character that combination
- * types is the user's text, not the shortcut.
- */
-function isLetterB(event: PanelShortcutEvent): boolean {
-  if (event.key.toLowerCase() === "b") return true;
-  return event.key === "Dead" && event.code === "KeyB";
+export interface LetterKeyEvent {
+  key: string;
+  code?: string | null;
+  getModifierState?: (key: "AltGraph") => boolean;
 }
 
 /**
- * Whether the key is the letter `w`, whatever the layout says.
+ * Whether a keydown is the letter `letter`. The character in `event.key`
+ * matches without regard to case. The physical key in `event.code` also
+ * matches.
  *
- * The letter decides (`event.key`), so the shortcut follows the keyboard. The
- * physical key (`code`) is the fallback for the layouts that report a
- * character instead of the letter: macOS's `Option+W` types `∑`, not `w`.
+ * `code` names a key position on a US board in every layout. A Thai layout
+ * reports a Thai character for the physical `KeyB`. The layout never
+ * reports `b` for that key. A dead key reports `Dead`. macOS `Option+W`
+ * reports `∑`, not `w`. The physical key matches in all three cases.
+ *
+ * The physical match refuses while `getModifierState("AltGraph")` holds.
+ * Windows reports AltGr as Ctrl+Alt. A character that AltGr types must
+ * stay text. `Ctrl+Alt+N` does not use this helper. Its modifiers match
+ * the AltGr report. `isNewSessionShortcut()` matches that chord by
+ * character and uses the physical key only for a dead key.
+ *
+ * This helper stays in this file. `lib/stacked-dialog.test.mjs` imports
+ * this module with a plain relative path. That import resolves no `@/`
+ * alias and no extensionless relative path.
  */
-function isLetterW(event: PanelShortcutEvent): boolean {
-  if (event.key.toLowerCase() === "w") return true;
-  return event.code === "KeyW";
+export function isLetterKey(event: LetterKeyEvent, letter: string): boolean {
+  if (event.key.toLowerCase() === letter) return true;
+  if (event.code !== `Key${letter.toUpperCase()}`) return false;
+  if (typeof event.getModifierState === "function" && event.getModifierState("AltGraph")) return false;
+  return true;
 }
 
 /**
@@ -132,7 +139,7 @@ function isBackquote(event: PanelShortcutEvent): boolean {
 export function isSidebarToggleShortcut(event: PanelShortcutEvent, isMac: boolean): boolean {
   if (event.altKey || event.shiftKey) return false;
   if (!hasPrimaryModifier(event, isMac)) return false;
-  return isLetterB(event);
+  return isLetterKey(event, "b");
 }
 
 /**
@@ -148,20 +155,7 @@ export function isSidebarToggleShortcut(event: PanelShortcutEvent, isMac: boolea
 export function isRightPanelToggleShortcut(event: PanelShortcutEvent, isMac: boolean): boolean {
   if (event.altKey || !event.shiftKey) return false;
   if (!hasPrimaryModifier(event, isMac)) return false;
-  return isLetterB(event);
-}
-
-/**
- * Whether the key is the letter `l`, whatever the layout says.
- *
- * The letter decides (`event.key`), so the shortcut follows the keyboard. The
- * physical key (`code`) is the fallback for the layouts that report a dead
- * key (macOS's `Option`+letter), as `isNewSessionShortcut()` does for
- * `Ctrl+Alt+N`.
- */
-function isLetterL(event: PanelShortcutEvent): boolean {
-  if (event.key.toLowerCase() === "l") return true;
-  return event.key === "Dead" && event.code === "KeyL";
+  return isLetterKey(event, "b");
 }
 
 /**
@@ -180,7 +174,7 @@ function isLetterL(event: PanelShortcutEvent): boolean {
 export function isFocusComposerShortcut(event: PanelShortcutEvent, isMac: boolean): boolean {
   if (event.altKey || event.shiftKey) return false;
   if (!hasPrimaryModifier(event, isMac)) return false;
-  return isLetterL(event);
+  return isLetterKey(event, "l");
 }
 
 /**
@@ -197,7 +191,7 @@ export function isFocusComposerShortcut(event: PanelShortcutEvent, isMac: boolea
 export function isQuickOpenShortcut(event: PanelShortcutEvent, isMac: boolean): boolean {
   if (event.altKey || event.shiftKey) return false;
   if (!hasPrimaryModifier(event, isMac)) return false;
-  return event.key.toLowerCase() === "p";
+  return isLetterKey(event, "p");
 }
 
 /**
@@ -212,7 +206,7 @@ export function isQuickOpenShortcut(event: PanelShortcutEvent, isMac: boolean): 
 export function isFocusSessionTreeShortcut(event: PanelShortcutEvent, isMac: boolean): boolean {
   if (event.altKey || !event.shiftKey) return false;
   if (!hasPrimaryModifier(event, isMac)) return false;
-  return event.key.toLowerCase() === "e";
+  return isLetterKey(event, "e");
 }
 
 /**
@@ -226,7 +220,7 @@ export function isFocusSessionTreeShortcut(event: PanelShortcutEvent, isMac: boo
 export function isToggleSessionViewShortcut(event: PanelShortcutEvent, isMac: boolean): boolean {
   if (event.altKey || !event.shiftKey) return false;
   if (!hasPrimaryModifier(event, isMac)) return false;
-  return event.key.toLowerCase() === "g";
+  return isLetterKey(event, "g");
 }
 
 /**
@@ -268,7 +262,7 @@ export function isTerminalToggleShortcut(event: PanelShortcutEvent): boolean {
  */
 export function isCloseTabShortcut(event: PanelShortcutEvent): boolean {
   if (!event.altKey || event.shiftKey || event.ctrlKey || event.metaKey) return false;
-  return isLetterW(event);
+  return isLetterKey(event, "w");
 }
 
 /** Which way along the right panel's tab strip a chord moves. */
