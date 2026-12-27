@@ -719,6 +719,17 @@ function openParentModelRuntime(entries: readonly SessionEntry[]): ModelRuntime 
 }
 
 /**
+ * Marker user extensions read to detect a pi-web host. Pi runs in-process, so an
+extension cannot tell pi-web apart from the pi CLI by anything else (same agentDir,
+same extension directory); `before_agent_start` handlers check this variable.
+ */
+export const PI_WEB_HOST_ENV = "PI_WEB_ACTIVE";
+
+export function markPiWebHostEnvironment(env: NodeJS.ProcessEnv = process.env): void {
+  env[PI_WEB_HOST_ENV] ??= "1";
+}
+
+/**
  * Get or create an AgentSession for the given session.
  * For new sessions (sessionFile === ""), pi generates its own id.
  * New sessions resolve enabledModels before construction so the initial model,
@@ -931,6 +942,8 @@ export async function startRpcSession(
     const webPlugins = new WebPluginHost(eventBus);
     // Before any wrapper exists: an extension's footer reads the git branch as it is created.
     await prepareGitBranchSource();
+    // Every session start carries the host marker user extensions gate on (PIWEB-61).
+    markPiWebHostEnvironment();
     const services = await createAgentSessionServices({
       cwd: sessionCwd,
       agentDir,
