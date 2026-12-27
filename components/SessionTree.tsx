@@ -491,9 +491,6 @@ export function SessionTree(props: SessionTreeProps): ReactNode {
     // `j` and `k` walk the list like the arrows do (vim): the tree has the
     // focus only when the explorer chord put it there, so the letters stay
     // the user's text everywhere else.
-    // `isLetterKey` also answers for the physical J/K key: on a non-English
-    // layout (Thai,…) that key reports its own character, never `j`/`k`.
-    // Every modifier is refused above, so AltGr cannot reach this.
     const isDown = key === "ArrowDown" || isLetterKey(event, "j");
     const isUp = key === "ArrowUp" || isLetterKey(event, "k");
     if (!isDown && !isUp && key !== "Home" && key !== "End" && key !== "ArrowLeft" && key !== "ArrowRight") return;

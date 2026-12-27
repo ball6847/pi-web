@@ -206,10 +206,6 @@ export function QuickOpen({
         // to type a character (`AltGr+j` writes `€`), so it is left alone.
         if (!event.altKey || event.ctrlKey || event.metaKey) return;
         if (typeof event.getModifierState === "function" && event.getModifierState("AltGraph")) return;
-        // `isLetterKey` also answers for the physical J/K key, so the
-        // selection still moves on a non-English layout, where that key
-        // reports its own character instead of `j`/`k`. AltGr was refused
-        // just above, so its characters stay the user's text.
         if (isLetterKey(event, "j")) {
           event.preventDefault();
           move(1);

@@ -69,7 +69,6 @@ export function isNewSessionShortcut(event: {
 export interface PanelShortcutEvent {
   key: string;
   code?: string | null;
-  /** Optional on a hand-built event; a real `KeyboardEvent` carries it. */
   getModifierState?: (key: string) => boolean;
   ctrlKey: boolean;
   metaKey: boolean;
@@ -77,59 +76,31 @@ export interface PanelShortcutEvent {
   shiftKey: boolean;
 }
 
-/** The parts of a keydown a letter match decides on. */
 export interface LetterKeyEvent {
   key: string;
   code?: string | null;
-  /** The one modifier name asked for; DOM/React events accept any name. */
   getModifierState?: (key: "AltGraph") => boolean;
 }
 
 /**
- * Whether a keydown is the letter `letter` (one lowercase `a`–`z`), by the
- * letter it reports or by the physical key it came from: either suffices.
+ * Whether a keydown is the letter `letter`. The character in `event.key`
+ * matches without regard to case. The physical key in `event.code` also
+ * matches.
  *
- * The letter decides (`event.key`, case-insensitive, so Caps Lock and Shift
- * still deliver it), so the shortcut follows the layout: a Dvorak user
- * presses the key that *types* `b`, wherever it sits. The physical key
- * (`event.code`, e.g. `"KeyB"`) is the fallback, because `code` names the
- * key's position on a US board regardless of layout: on a Thai layout the
- * physical `KeyB` reports a Thai character as `key`, never `"b"`, and a
- * shortcut that only read `key` could never fire there. The same fallback
- * covers the layouts that report a dead key (`key === "Dead"`, macOS
- * `Option`+letter) and the symbols a modified letter types instead
- * (macOS `Option+W` is `∑`, not `w`). Matching `code` subsumes the dead-key
- * case and each layout's symbol at once, which is why there is no separate
- * dead-key branch: the physical key is either the letter's or it is not.
+ * `code` names a key position on a US board in every layout. A Thai layout
+ * reports a Thai character for the physical `KeyB`. The layout never
+ * reports `b` for that key. A dead key reports `Dead`. macOS `Option+W`
+ * reports `∑`, not `w`. The physical key matches in all three cases.
  *
- * The price is one extra binding on a remapped layout: on Dvorak both the
- * key that types `b` and the physical `KeyB` position fire the shortcut.
- * That is accepted — the alternative (physical position only when `key` is
- * no Latin letter) would need a layout's alphabet to tell "no letter for
- * this key" from "this key types a different letter", and would make one
- * shortcut type of key answer differently on different boards. Every
- * English-layout press behaves as before: the letter matches, and the
- * physical position is the same key.
+ * The physical match refuses while `getModifierState("AltGraph")` holds.
+ * Windows reports AltGr as Ctrl+Alt. A character that AltGr types must
+ * stay text. `Ctrl+Alt+N` does not use this helper. Its modifiers match
+ * the AltGr report. `isNewSessionShortcut()` matches that chord by
+ * character and uses the physical key only for a dead key.
  *
- * `code` alone is safe here only because every caller has already refused
- * AltGr's signature, so a character AltGr types is never swallowed by the
- * physical fallback. The primary-modifier chords refuse `Alt` (Windows
- * reports AltGr as Ctrl+Alt), `Alt+W` refuses `Ctrl` (the same pair), the
- * tree's walk refuses every modifier, and the palette refuses AltGr by
- * name; where a platform reports AltGr without either modifier this helper
- * additionally refuses the `code` fallback while
- * `getModifierState("AltGraph")` holds — a `key` match under AltGr stays
- * the caller's to refuse, as before. The one chord that cannot use this
- * helper is `Ctrl+Alt+N` (`isNewSessionShortcut()` above): its own
- * modifiers *are* AltGr's signature on Windows, so there the letter alone
- * decides, with the physical key only for a dead key.
- *
- * This lives in this file, not in `lib/keyboard-platform.ts`, because a
- * test imports this module natively (`lib/stacked-dialog.test.mjs`), which
- * resolves no `@/` alias and no extensionless relative path.
- *
- * A `KeyboardEvent` without a `code` (older Safari, a hand-built event)
- * matches by the letter alone.
+ * This helper stays in this file. `lib/stacked-dialog.test.mjs` imports
+ * this module with a plain relative path. That import resolves no `@/`
+ * alias and no extensionless relative path.
  */
 export function isLetterKey(event: LetterKeyEvent, letter: string): boolean {
   if (event.key.toLowerCase() === letter) return true;

@@ -505,25 +505,16 @@ test("the session tree chord needs Shift, and refuses Alt", () => {
   assert.equal(isFocusSessionTreeShortcut(panelEvent({ key: "e", code: "KeyE", metaKey: true, shiftKey: true, altKey: true }), true), false);
 });
 
-// ---------------------------------------------------------------------------
-// Non-English layouts: the physical key (`code`) answers when the layout's
-// character (`key`) is not the Latin letter at all
-// ---------------------------------------------------------------------------
-
-// A Thai character: what e.g. a Thai layout reports for a letter key. The
-// shortcut's letter never appears in `key`; only `code` names the key.
+// A Thai character. A Thai layout reports this character for a letter key.
 const THAI = "\u0e01";
 
 test("every letter chord fires on its physical key under a non-English layout", () => {
-  // B: sidebar and (with Shift) the right panel.
   assert.equal(isSidebarToggleShortcut(panelEvent({ key: THAI, code: "KeyB", metaKey: true }), true), true);
   assert.equal(isRightPanelToggleShortcut(panelEvent({ key: THAI, code: "KeyB", metaKey: true, shiftKey: true }), true), true);
-  // L: focus the composer. P: Quick Open. E: session tree. G: session view.
   assert.equal(isFocusComposerShortcut(panelEvent({ key: THAI, code: "KeyL", ctrlKey: true }), false), true);
   assert.equal(isQuickOpenShortcut(panelEvent({ key: THAI, code: "KeyP", ctrlKey: true }), false), true);
   assert.equal(isFocusSessionTreeShortcut(panelEvent({ key: THAI, code: "KeyE", metaKey: true, shiftKey: true }), true), true);
   assert.equal(isToggleSessionViewShortcut(panelEvent({ key: THAI, code: "KeyG", metaKey: true, shiftKey: true }), true), true);
-  // W: close the tab on show.
   assert.equal(isCloseTabShortcut(panelEvent({ key: THAI, code: "KeyW", altKey: true })), true);
 });
 
@@ -535,29 +526,20 @@ test("a wrong physical key under a non-English layout is not the chord", () => {
   assert.equal(isFocusSessionTreeShortcut(panelEvent({ key: THAI, code: "KeyR", metaKey: true, shiftKey: true }), true), false);
   assert.equal(isToggleSessionViewShortcut(panelEvent({ key: THAI, code: "KeyF", metaKey: true, shiftKey: true }), true), false);
   assert.equal(isCloseTabShortcut(panelEvent({ key: THAI, code: "KeyQ", altKey: true })), false);
-  // No `code` (older Safari, a hand-built event): the Thai character alone
-  // cannot name the letter, so nothing matches.
   assert.equal(isQuickOpenShortcut(panelEvent({ key: THAI, code: null, metaKey: true }), true), false);
 });
 
 test("the non-English fallback keeps every guard: Alt and AltGr stay refused", () => {
-  // Alt is still refused on the primary chords, so a Windows AltGr press
-  // (Ctrl+Alt) that types the layout's character is never swallowed.
   assert.equal(isSidebarToggleShortcut(panelEvent({ key: THAI, code: "KeyB", metaKey: true, altKey: true }), true), false);
   assert.equal(isQuickOpenShortcut(panelEvent({ key: THAI, code: "KeyP", ctrlKey: true, altKey: true }), false), false);
   assert.equal(isFocusComposerShortcut(panelEvent({ key: THAI, code: "KeyL", metaKey: true, shiftKey: true }), true), false);
-  // Ctrl+Alt is AltGr's signature: Alt+W still refuses it.
   assert.equal(isCloseTabShortcut(panelEvent({ key: THAI, code: "KeyW", altKey: true, ctrlKey: true })), false);
-  // Where AltGr arrives without Ctrl, the physical fallback itself refuses
-  // while AltGraph holds; the character stays the user's text.
   const altGraph = { getModifierState: (name) => name === "AltGraph" };
   assert.equal(isCloseTabShortcut(panelEvent({ key: THAI, code: "KeyW", altKey: true, ...altGraph })), false);
   assert.equal(isLetterKey({ key: THAI, code: "KeyJ", ...altGraph }, "j"), false);
 });
 
 test("a dead key answers for every letter chord by its physical key", () => {
-  // The physical fallback subsumes the old dead-key-only branch (B/L) and
-  // extends it to P/E/G, which had no fallback at all.
   assert.equal(isQuickOpenShortcut(panelEvent({ key: "Dead", code: "KeyP", metaKey: true }), true), true);
   assert.equal(isFocusSessionTreeShortcut(panelEvent({ key: "Dead", code: "KeyE", metaKey: true, shiftKey: true }), true), true);
   assert.equal(isToggleSessionViewShortcut(panelEvent({ key: "Dead", code: "KeyG", metaKey: true, shiftKey: true }), true), true);
@@ -566,18 +548,12 @@ test("a dead key answers for every letter chord by its physical key", () => {
 });
 
 test("the letter and the physical key both answer (the Dvorak bargain)", () => {
-  // Dvorak: the key that *types* `b` sits elsewhere, and still fires…
   assert.equal(isSidebarToggleShortcut(panelEvent({ key: "b", code: "KeyN", metaKey: true }), true), true);
-  // …and the physical KeyB position fires too, though it types another
-  // character there. One shortcut, two keys on that layout: the price of
-  // answering on layouts whose letters are not Latin at all.
   assert.equal(isSidebarToggleShortcut(panelEvent({ key: ".", code: "KeyB", metaKey: true }), true), true);
-  // English is unchanged: the letter key itself, Caps Lock included.
   assert.equal(isSidebarToggleShortcut(panelEvent({ key: "B", code: "KeyB", metaKey: true }), true), true);
 });
 
 test("j/k navigation answers for the physical key under any layout", () => {
-  // The tree's walk and the palette's Alt+j/k share `isLetterKey`.
   assert.equal(isLetterKey({ key: THAI, code: "KeyJ" }, "j"), true);
   assert.equal(isLetterKey({ key: THAI, code: "KeyK" }, "k"), true);
   assert.equal(isLetterKey({ key: THAI, code: "KeyK" }, "j"), false);
