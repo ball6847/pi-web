@@ -37,6 +37,7 @@ import { isPlainActivation, sessionDeepLink } from "@/lib/session-links";
 import { SESSION_DRAG_MIME, sessionDragData } from "@/lib/session-drag";
 import { formatRelativeTime, formatShortRelativeTime } from "@/lib/i18n/format";
 import { useGroupDrag, type GroupDragHandlers } from "@/hooks/useGroupDrag";
+import { isLetterKey } from "@/hooks/useKeyboardShortcuts";
 import { useI18n } from "@/hooks/useI18n";
 import { useScrollbarVisibility } from "@/hooks/useScrollbarVisibility";
 import type { SidebarMenuAnchor } from "./SidebarMenu";
@@ -490,8 +491,11 @@ export function SessionTree(props: SessionTreeProps): ReactNode {
     // `j` and `k` walk the list like the arrows do (vim): the tree has the
     // focus only when the explorer chord put it there, so the letters stay
     // the user's text everywhere else.
-    const isDown = key === "ArrowDown" || key === "j";
-    const isUp = key === "ArrowUp" || key === "k";
+    // `isLetterKey` also answers for the physical J/K key: on a non-English
+    // layout (Thai,…) that key reports its own character, never `j`/`k`.
+    // Every modifier is refused above, so AltGr cannot reach this.
+    const isDown = key === "ArrowDown" || isLetterKey(event, "j");
+    const isUp = key === "ArrowUp" || isLetterKey(event, "k");
     if (!isDown && !isUp && key !== "Home" && key !== "End" && key !== "ArrowLeft" && key !== "ArrowRight") return;
     const focused = target?.closest("[data-row-key]") ?? null;
     // The tree has the focus (a row's control): a key pressed elsewhere on

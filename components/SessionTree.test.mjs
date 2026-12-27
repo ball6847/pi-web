@@ -706,8 +706,8 @@ test("the tree walks rows from the keyboard", () => {
   assert.match(source, /const focusableRowKeys = useMemo\(\(\) => rows\.filter\(isFocusableRow\)/);
   assert.match(source, /const focusRow = useCallback\(\(rowKey: string\) => \{/);
   // Arrows and j/k walk, Home and End jump.
-  assert.match(source, /const isDown = key === "ArrowDown" \|\| key === "j";/);
-  assert.match(source, /const isUp = key === "ArrowUp" \|\| key === "k";/);
+  assert.match(source, /const isDown = key === "ArrowDown" \|\| isLetterKey\(event, "j"\);/);
+  assert.match(source, /const isUp = key === "ArrowUp" \|\| isLetterKey\(event, "k"\);/);
   assert.match(source, /key !== "Home" && key !== "End" && key !== "ArrowLeft" && key !== "ArrowRight"/);
   // Left and right fold and unfold the focused group.
   assert.match(source, /handlersRef\.current\.onToggleGroup\(row\.project\.key, false\);/);
