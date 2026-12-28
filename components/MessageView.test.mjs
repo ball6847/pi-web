@@ -28,6 +28,8 @@ const { I18nProvider } = await jiti.import("@/hooks/useI18n");
 const { splitFinalAssistantBlocks } = await jiti.import("@/lib/message-display");
 const { clearExpandedToolCalls, setToolCallExpanded } = await jiti.import("@/lib/tool-call-expansion");
 const { parseUnifiedPatch } = await jiti.import("@/lib/patch");
+const { loadPrismLanguage } = await jiti.import("@/lib/prism-languages");
+const { SOURCE_HIGHLIGHT_MAX_LINES } = await jiti.import("@/lib/file-viewer-source");
 
 function renderMessage(message, props = {}) {
   return renderToStaticMarkup(
@@ -1436,7 +1438,7 @@ test("an edit card draws the applied patch in two columns while there is room", 
       { toolResults: new Map([[block.toolCallId, result]]) },
     );
     assert.ok(html.includes(TWO_COLUMN_GRID), "the card reaches the patch view");
-    assert.ok(html.includes("const value = &quot;new&quot;;"));
+    assert.ok(textOf(html).includes('const value = "new";'));
   } finally {
     clearExpandedToolCalls();
   }
@@ -1446,15 +1448,16 @@ test("the same patch in one column: no line twice, the removed line above what r
   const stacked = renderPatchFiles(parseUnifiedPatch(EDIT_PATCH), "stacked");
 
   assert.ok(!stacked.includes("grid-template-columns"), "nothing stands beside anything");
-  assert.equal(countIn(stacked, "const keep = true;"), 1);
-  assert.equal(countIn(stacked, "const value = &quot;old&quot;;"), 1);
-  assert.equal(countIn(stacked, "const value = &quot;new&quot;;"), 1);
-  assert.ok(stacked.indexOf("&quot;old&quot;;") < stacked.indexOf("&quot;new&quot;;"));
+  const stackedText = textOf(stacked);
+  assert.equal(countIn(stackedText, "const keep = true;"), 1);
+  assert.equal(countIn(stackedText, 'const value = "old";'), 1);
+  assert.equal(countIn(stackedText, 'const value = "new";'), 1);
+  assert.ok(stackedText.indexOf('"old";') < stackedText.indexOf('"new";'));
 
   // The two columns pay for themselves by printing every context line twice.
   const split = renderPatchFiles(parseUnifiedPatch(EDIT_PATCH), "split");
   assert.ok(split.includes(TWO_COLUMN_GRID));
-  assert.equal(countIn(split, "const keep = true;"), 2);
+  assert.equal(countIn(textOf(split), "const keep = true;"), 2);
 });
 
 test("one column names a file section by the file's own path, not by Before and After", () => {
@@ -1579,4 +1582,86 @@ test("an apply_patch header's file list never ends in half an emoji", () => {
   });
   assert.match(html, new RegExp(`${"a".repeat(119)}<`));
   assert.doesNotMatch(html, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+});
+
+const COLORED_DIFF_LINE = /<span class="token/;
+const hasDiffColors = (html) => COLORED_DIFF_LINE.test(html);
+const SPLIT_CEILING_ROWS = SOURCE_HIGHLIGHT_MAX_LINES / 2 + 1;
+const OVER_CEILING_ROWS = SOURCE_HIGHLIGHT_MAX_LINES + 1;
+
+test("a long written file scrolls in a 560px box", (t) => {
+  const longBody = "const value = 1;\n".repeat(200);
+  const writeBlock = { type: "toolCall", toolCallId: "call-write-cap", toolName: "write", input: { path: "src/long.ts", content: longBody } };
+  setToolCallExpanded(writeBlock.toolCallId, true);
+  t.after(() => clearExpandedToolCalls());
+  const written = renderMessage({ role: "assistant", content: [writeBlock] });
+  assert.match(written, /max-height:560px/, "the canonical Write view is capped");
+  assert.ok(textOf(written).includes("const value = 1;"));
+});
+
+test("codemode and generic input keep their uncapped boxes", (t) => {
+  const longBody = "const value = 1;\n".repeat(200);
+  setToolCallExpanded("call-codemode-nocap", true);
+  t.after(() => clearExpandedToolCalls());
+  const scriptHtml = renderMessage({ role: "assistant", content: [{ type: "toolCall", toolCallId: "call-codemode-nocap", toolName: "codemode", input: { code: longBody } }] });
+  assert.doesNotMatch(scriptHtml.match(/<pre[^>]*>([\s\S]*?)<\/pre>/)[0], /max-height/);
+
+  setToolCallExpanded("call-generic-nocap", true);
+  const genericHtml = renderMessage({ role: "assistant", content: [{ type: "toolCall", toolCallId: "call-generic-nocap", toolName: "bash", input: { command: "ls", args: [longBody] } }] });
+  assert.doesNotMatch(genericHtml.match(/<pre[^>]*>([\s\S]*?)<\/pre>/)[0], /max-height/);
+});
+
+test("edit and apply_patch diffs carry per-line syntax colors in both layouts", async (t) => {
+  await loadPrismLanguage("typescript");
+  for (const layout of ["split", "stacked"]) {
+    const html = renderPatchFiles(parseUnifiedPatch(EDIT_PATCH), layout);
+    assert.ok(hasDiffColors(html), layout);
+    assert.ok(textOf(html).includes('const value = "new";'), `the ${layout} text survives its colors`);
+    assert.match(html, /var\(--diff-added-bg\)/, `the ${layout} added tint stays`);
+    assert.ok(html.includes(">+<"), `the ${layout} added marker stays`);
+  }
+
+  const pendingBlock = {
+    type: "toolCall",
+    toolCallId: "call-edit-pending-color",
+    toolName: "edit",
+    input: { path: "src/demo.ts", edits: [{ oldText: "const old = 1;", newText: "const old = 2;" }] },
+  };
+  setToolCallExpanded(pendingBlock.toolCallId, true);
+  t.after(() => clearExpandedToolCalls());
+  const pending = renderMessage({ role: "assistant", content: [pendingBlock] });
+  assert.ok(hasDiffColors(pending), "the pending preview is colored");
+
+  const doneBlock = { type: "toolCall", toolCallId: "call-edit-done-color", toolName: "edit", input: { path: "src/demo.ts" } };
+  setToolCallExpanded(doneBlock.toolCallId, true);
+  const done = renderMessage(
+    { role: "assistant", content: [doneBlock] },
+    { toolResults: new Map([[doneBlock.toolCallId, { role: "toolResult", toolCallId: doneBlock.toolCallId, toolName: "edit", content: [{ type: "text", text: "ok" }], details: { patch: EDIT_PATCH } }]]) },
+  );
+  assert.ok(hasDiffColors(done), "the result diff is colored");
+
+  const patchBlock = {
+    type: "toolCall",
+    toolCallId: "call-patch-color",
+    toolName: "apply_patch",
+    input: { input: "*** Begin Patch\n*** Add File: src/new.ts\n+const fresh = 1;\n*** End Patch" },
+  };
+  setToolCallExpanded(patchBlock.toolCallId, true);
+  const patched = renderMessage({ role: "assistant", content: [patchBlock] });
+  assert.ok(hasDiffColors(patched), "an apply_patch add is colored");
+});
+
+test("a diff past the line ceiling or in an unknown language stays plain", async () => {
+  await loadPrismLanguage("typescript");
+  const contextPatch = (count) => `--- a/src/big.ts\n+++ b/src/big.ts\n@@ -1,${count} +1,${count} @@\n${
+    Array.from({ length: count }, (_, index) => ` const line${index} = ${index};`).join("\n")
+  }\n`;
+  assert.doesNotMatch(renderPatchFiles(parseUnifiedPatch(contextPatch(SPLIT_CEILING_ROWS)), "split"), COLORED_DIFF_LINE);
+  assert.ok(hasDiffColors(renderPatchFiles(parseUnifiedPatch(contextPatch(SPLIT_CEILING_ROWS)), "stacked")));
+  assert.doesNotMatch(renderPatchFiles(parseUnifiedPatch(contextPatch(OVER_CEILING_ROWS)), "split"), COLORED_DIFF_LINE);
+  assert.doesNotMatch(renderPatchFiles(parseUnifiedPatch(contextPatch(OVER_CEILING_ROWS)), "stacked"), COLORED_DIFF_LINE);
+
+  const unknown = parseUnifiedPatch(`--- a/notes.unknown\n+++ b/notes.unknown\n@@ -1 +1 @@\n-const a = 1;\n+const a = 2;\n`);
+  assert.doesNotMatch(renderPatchFiles(unknown, "split"), COLORED_DIFF_LINE);
+  assert.doesNotMatch(renderPatchFiles(unknown, "stacked"), COLORED_DIFF_LINE);
 });
