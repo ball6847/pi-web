@@ -75,6 +75,7 @@ import {
 } from "./session-tool-selection";
 import { isThinkingLevel } from "./thinking-levels";
 import { excludeToolsOption, loadDisabledTools } from "./disabled-tools";
+import { createDisabledExtensionsOverride, loadDisabledExtensions } from "./disabled-extensions";
 import {
   AgentSessionWrapper,
   SDK_DEFAULT_THINKING_LEVEL,
@@ -920,14 +921,20 @@ export async function startRpcSession(
       ...(skillsBinding?.loaderOptions.extensionFactories ?? []),
       ...subagentProjectCommandExtensions,
     ];
+    const disabledExtensions = await loadDisabledExtensions();
+    const packageRoots = configuredPackageRoots(sessionCwd, agentDir, settingsManager);
+    const denyDisabledExtensions = createDisabledExtensionsOverride(disabledExtensions, packageRoots);
     const subagentBaseLoaderOptions = subagentResources
-      ? subagentExtensionLoaderOptions(subagentResources, configuredPackageRoots(sessionCwd, agentDir, settingsManager))
+      ? subagentExtensionLoaderOptions(subagentResources, packageRoots)
       : undefined;
-    const subagentExtensionsOverride = subagentBaseLoaderOptions && subagentProjectCommandExtensions.length > 0
-      ? (base: Parameters<typeof preferUserProjectCommandExtensions>[0]) => preferUserProjectCommandExtensions(
-          subagentBaseLoaderOptions.extensionsOverride ? subagentBaseLoaderOptions.extensionsOverride(base) : base,
-        )
-      : subagentBaseLoaderOptions?.extensionsOverride;
+    const subagentExtensionsOverride = subagentBaseLoaderOptions
+      ? (base: Parameters<typeof preferUserProjectCommandExtensions>[0]) => {
+          const scoped = denyDisabledExtensions(
+            subagentBaseLoaderOptions.extensionsOverride ? subagentBaseLoaderOptions.extensionsOverride(base) : base,
+          );
+          return subagentProjectCommandExtensions.length > 0 ? preferUserProjectCommandExtensions(scoped) : scoped;
+        }
+      : undefined;
     const eventBus = createEventBus();
     const webPlugins = new WebPluginHost(eventBus);
     // Before any wrapper exists: an extension's footer reads the git branch as it is created.
@@ -978,7 +985,7 @@ export async function startRpcSession(
               ),
             ],
             extensionsOverride: (base) => preferUserPowerShellExtension(
-              preferUserBashExtension(preferPiWebSubagentExtension(base)),
+              preferUserBashExtension(preferPiWebSubagentExtension(denyDisabledExtensions(base))),
             ),
           }),
       },
