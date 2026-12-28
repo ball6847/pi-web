@@ -74,6 +74,7 @@ import {
   validateSessionToolSelection,
 } from "./session-tool-selection";
 import { isThinkingLevel } from "./thinking-levels";
+import { excludeToolsOption, loadDisabledTools } from "./disabled-tools";
 import {
   AgentSessionWrapper,
   SDK_DEFAULT_THINKING_LEVEL,
@@ -1070,15 +1071,16 @@ export async function startRpcSession(
         ? findDeferredModel(services.modelRuntime, defaultProvider, defaultModelId)
         : undefined)
       : undefined;
+    const disabledTools = await loadDisabledTools();
+    const subagentOptions = subagentResources ? subagentToolOptions(subagentResources) : undefined;
     const { session: inner, modelFallbackMessage } = await createAgentSessionFromServices({
       services,
       sessionManager,
       ...(startupModel ? { model: startupModel } : {}),
       ...(initial?.thinkingLevel ? { thinkingLevel: initial.thinkingLevel } : {}),
       ...(scope.scopedModels.length > 0 ? { scopedModels: [...scope.scopedModels] } : {}),
-      ...(subagentResources
-        ? subagentToolOptions(subagentResources)
-        : toolsOption !== undefined ? { tools: toolsOption } : {}),
+      ...(subagentOptions ?? (toolsOption !== undefined ? { tools: toolsOption } : {})),
+      ...excludeToolsOption(subagentOptions?.excludeTools, disabledTools),
     });
 
     // A pinned selection replaces only the coding tools of the SDK's initial loadout, which
