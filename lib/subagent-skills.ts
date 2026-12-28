@@ -4,6 +4,8 @@ import { parseFrontmatter } from "./frontmatter";
 import { subagentNameList } from "./subagents";
 import { errorMessage } from "./errors";
 
+export const SUBAGENT_SKILLS_EXTENSION_NAME = "pi-web-subagent-skills";
+
 /** One discovery binding and one prompt projection, shared by spawn and reopen. */
 export function createSubagentSkillsBinding(options: {
   loadSkills: boolean;
@@ -36,7 +38,7 @@ export function createSubagentSkillsBinding(options: {
     }).join("\n\n");
   };
   const compose: InlineExtension = {
-    name: "pi-web-subagent-skills",
+    name: SUBAGENT_SKILLS_EXTENSION_NAME,
     hidden: true,
     factory: (pi) => {
       pi.on("before_agent_start", (event) => {

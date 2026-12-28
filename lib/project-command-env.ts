@@ -10,10 +10,10 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { join } from "node:path";
 
-const HOST_EXTENSION_NAME = "pi-web-project-command-environment";
+export const HOST_EXTENSION_NAME = "pi-web-project-command-environment";
 const HOST_EXTENSION_PATH = `<inline:${HOST_EXTENSION_NAME}>`;
 // Its own extension, so a user's `powershell` or `bash` replaces only the tool it names.
-const POWERSHELL_HOST_EXTENSION_NAME = "pi-web-project-command-powershell";
+export const POWERSHELL_HOST_EXTENSION_NAME = "pi-web-project-command-powershell";
 const POWERSHELL_HOST_EXTENSION_PATH = `<inline:${POWERSHELL_HOST_EXTENSION_NAME}>`;
 // Pi's own abort path settles well within this once the process tree is gone.
 const ABORT_SETTLE_GRACE_MS = 1000;
