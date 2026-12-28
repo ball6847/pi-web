@@ -42,6 +42,7 @@ import {
 import { ModelsConfig } from "./ModelsConfig";
 import { setupPushSubscription } from "@/lib/push-client";
 import { setNotificationPreference, useNotificationPreferences } from "@/hooks/useNotificationPreferences";
+import { setExtensionFramePreference, useExtensionFramePreferences } from "@/hooks/useExtensionFramePreferences";
 import { SkillsConfig } from "./SkillsConfig";
 import { AgentsConfig } from "./AgentsConfig";
 import { PluginsConfig } from "./PluginsConfig";
@@ -119,6 +120,7 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
   const [queueModesSaving, setQueueModesSaving] = useState(false);
   const [queueModesError, setQueueModesError] = useState<string | null>(null);
   const notificationPreferences = useNotificationPreferences();
+  const extensionFrames = useExtensionFramePreferences();
   const [pushRegistering, setPushRegistering] = useState(false);
   const [pushStatus, setPushStatus] = useState<{ kind: "ok" | "error"; message: string } | null>(null);
   const [webAuthEnabled, setWebAuthEnabled] = useState(false);
@@ -441,6 +443,22 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
               checked={quoteSelectionEnabled}
               label={t("settings.quoteSelection")}
               onChange={onQuoteSelectionChange}
+            />
+          </div>
+          <div className="settings-chat-option settings-chat-switch-option">
+            <span>{t("settings.showExtensionHeader")}</span>
+            <ConfigSwitch
+              checked={extensionFrames.header}
+              label={t("settings.showExtensionHeader")}
+              onChange={(enabled) => setExtensionFramePreference("header", enabled)}
+            />
+          </div>
+          <div className="settings-chat-option settings-chat-switch-option">
+            <span>{t("settings.showExtensionFooter")}</span>
+            <ConfigSwitch
+              checked={extensionFrames.footer}
+              label={t("settings.showExtensionFooter")}
+              onChange={(enabled) => setExtensionFramePreference("footer", enabled)}
             />
           </div>
           <div className="settings-chat-option settings-chat-switch-option" role="radiogroup" aria-label={t("settings.enterSendMode")}>

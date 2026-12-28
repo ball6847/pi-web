@@ -70,6 +70,8 @@ import { selectHasStreamingContent, selectIsStreaming, selectStreamingMessage, u
 import type { StreamingStore } from "@/lib/streaming-message";
 import { streamRateKey } from "@/lib/stream-token-rate";
 import { useDragDrop } from "@/hooks/useDragDrop";
+import { useExtensionFramePreferences } from "@/hooks/useExtensionFramePreferences";
+import { visibleExtensionFooter, visibleExtensionHeader } from "@/lib/extension-frame-preferences";
 import { useFoldInPlace } from "@/hooks/useFoldInPlace";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useScrollbarVisibility } from "@/hooks/useScrollbarVisibility";
@@ -450,6 +452,11 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     onStreamOutput: followStreamOutput,
     isReadingHistory,
   });
+  // This browser's extension header/footer display switches: display-only,
+  // the lines keep arriving so re-enabling shows the current frame at once.
+  const extensionFrames = useExtensionFramePreferences();
+  const visibleHeader = visibleExtensionHeader(extensionFrames.header, extensionHeader);
+  const visibleFooter = visibleExtensionFooter(extensionFrames.footer, extensionFooter);
   const transcriptScroll = useTranscriptScroll({
     messageCount: messages.length,
     loading,
@@ -1287,7 +1294,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
           <div style={{ minWidth: 0, padding: `0 ${CHAT_COLUMN_PADDING}px` }}>
             <div ref={messageContentRef} className="chat-transcript" style={{ width: "100%", minWidth: 0, maxWidth: "var(--chat-content-max-width, 820px)", margin: "0 auto" }}>
             {/* An extension's header stands where pi's does: above the session's first message. */}
-            {!hasEarlierMessages && !sideHistory.collapsed && <ExtensionHeader lines={extensionHeader} />}
+            {!hasEarlierMessages && !sideHistory.collapsed && <ExtensionHeader lines={visibleHeader} />}
             {(() => {
               const displayOffset = sideHistory.displayOffset;
               const isAnchor = (idx: number) => idx >= displayOffset && Boolean(turnAnchors[idx - displayOffset]);
@@ -1693,7 +1700,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
           <ExtensionStatusBar
             statuses={extensionStatuses}
             widgets={extensionWidgets}
-            footer={extensionFooter}
+            footer={visibleFooter}
             onFooterResize={resizeExtensionFooter}
             onCommand={handleSend}
             commandsDisabled={sessionBusy}

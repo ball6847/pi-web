@@ -64,6 +64,8 @@ export const enMessages = {
   "settings.queueModeOneAtATime": "One at a time",
   "settings.queueModeAll": "All at once",
   "settings.quoteSelection": "Show actions for selected text",
+  "settings.showExtensionHeader": "Show extension header",
+  "settings.showExtensionFooter": "Show extension footer",
   "settings.sidebar": "Sidebar",
   "settings.filesPlacement": "File browser",
   "settings.filesPlacementBelow": "Below sessions",

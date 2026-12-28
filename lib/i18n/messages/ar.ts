@@ -64,6 +64,8 @@ export const arLocale: LocalePlugin = {
     "settings.queueModeOneAtATime": "واحدة تلو الأخرى",
     "settings.queueModeAll": "الكل دفعة واحدة",
     "settings.quoteSelection": "إظهار الإجراءات للنص المحدد",
+    "settings.showExtensionHeader": "إظهار ترويسة الإضافة",
+    "settings.showExtensionFooter": "إظهار تذييل الإضافة",
     "settings.sidebar": "الشريط الجانبي",
     "settings.filesPlacement": "مستعرض الملفات",
     "settings.filesPlacementBelow": "أسفل الجلسات",
