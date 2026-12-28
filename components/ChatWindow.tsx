@@ -70,6 +70,8 @@ import { selectHasStreamingContent, selectIsStreaming, selectStreamingMessage, u
 import type { StreamingStore } from "@/lib/streaming-message";
 import { streamRateKey } from "@/lib/stream-token-rate";
 import { useDragDrop } from "@/hooks/useDragDrop";
+import { useExtensionFramePreferences } from "@/hooks/useExtensionFramePreferences";
+import { visibleExtensionFooter, visibleExtensionHeader, visibleExtensionStatuses, visibleExtensionWidgets } from "@/lib/extension-frame-preferences";
 import { useFoldInPlace } from "@/hooks/useFoldInPlace";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useScrollbarVisibility } from "@/hooks/useScrollbarVisibility";
@@ -450,6 +452,11 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     onStreamOutput: followStreamOutput,
     isReadingHistory,
   });
+  const extensionFrames = useExtensionFramePreferences();
+  const visibleHeader = visibleExtensionHeader(extensionFrames.header, extensionHeader);
+  const visibleFooter = visibleExtensionFooter(extensionFrames.footer, extensionFooter);
+  const visibleStatuses = visibleExtensionStatuses(extensionFrames.statuses, extensionStatuses);
+  const visibleWidgets = visibleExtensionWidgets(extensionFrames.statuses, extensionWidgets);
   const transcriptScroll = useTranscriptScroll({
     messageCount: messages.length,
     loading,
@@ -1287,7 +1294,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
           <div style={{ minWidth: 0, padding: `0 ${CHAT_COLUMN_PADDING}px` }}>
             <div ref={messageContentRef} className="chat-transcript" style={{ width: "100%", minWidth: 0, maxWidth: "var(--chat-content-max-width, 820px)", margin: "0 auto" }}>
             {/* An extension's header stands where pi's does: above the session's first message. */}
-            {!hasEarlierMessages && !sideHistory.collapsed && <ExtensionHeader lines={extensionHeader} />}
+            {!hasEarlierMessages && !sideHistory.collapsed && <ExtensionHeader lines={visibleHeader} />}
             {(() => {
               const displayOffset = sideHistory.displayOffset;
               const isAnchor = (idx: number) => idx >= displayOffset && Boolean(turnAnchors[idx - displayOffset]);
@@ -1691,9 +1698,9 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
         {/* The status shelf ends at the minimap's rail, as the composer does. */}
         <div style={{ flexShrink: 0, minWidth: 0, marginRight: showsMinimapRail ? CHAT_MINIMAP_WIDTH : 0 }}>
           <ExtensionStatusBar
-            statuses={extensionStatuses}
-            widgets={extensionWidgets}
-            footer={extensionFooter}
+            statuses={visibleStatuses}
+            widgets={visibleWidgets}
+            footer={visibleFooter}
             onFooterResize={resizeExtensionFooter}
             onCommand={handleSend}
             commandsDisabled={sessionBusy}
