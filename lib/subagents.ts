@@ -817,7 +817,7 @@ function extensionSourceKey(extension: SubagentExtensionLike): string {
  * pin). `"local"` / `"auto"` are deliberately never candidates: they are shared constants,
  * so accepting them would turn `ext:local` into "every local extension".
  */
-function extensionCandidateNames(extension: SubagentExtensionLike): string[] {
+export function extensionCandidateNames(extension: SubagentExtensionLike): string[] {
   const { parentDir, baseName } = extensionPathParts(extension);
   const names = [parentDir, baseName];
   const info = extension.sourceInfo;
@@ -836,7 +836,7 @@ function extensionCandidateNames(extension: SubagentExtensionLike): string[] {
  * a selector for one of them would otherwise grant tools from unrelated extensions. Several
  * files of the `same` source may share a name — they are one unit, not a collision.
  */
-function extensionNameOwners(extensions: readonly SubagentExtensionLike[]): Map<string, Set<string>> {
+export function extensionNameOwners(extensions: readonly SubagentExtensionLike[]): Map<string, Set<string>> {
   const owners = new Map<string, Set<string>>();
   for (const extension of extensions) {
     const owner = extensionSourceKey(extension);
@@ -950,7 +950,7 @@ function isWithin(root: string, path: string): boolean {
  * `extensions: some-package` matched nothing. A file under a configured package's installed
  * root takes that package's source, as pi's own path metadata gives it (the deepest root wins).
  */
-function withPackageSource(extension: SubagentExtensionLike, roots: readonly SubagentPackageRoot[]): SubagentExtensionLike {
+export function withPackageSource(extension: SubagentExtensionLike, roots: readonly SubagentPackageRoot[]): SubagentExtensionLike {
   if (extension.sourceInfo?.origin === "package" || !isAbsolute(extension.path)) return extension;
   const path = resolve(extension.path);
   let owner: SubagentPackageRoot | undefined;
@@ -958,6 +958,21 @@ function withPackageSource(extension: SubagentExtensionLike, roots: readonly Sub
     if (isWithin(root.root, path) && (!owner || root.root.length > owner.root.length)) owner = root;
   }
   return owner ? { ...extension, sourceInfo: { source: owner.source, origin: "package" } } : extension;
+}
+
+export function pruneDroppedExtensions(base: LoadExtensionsResult, kept: ReadonlySet<string>): LoadExtensionsResult {
+  const extensions = base.extensions.filter((extension) => kept.has(extension.path));
+  const dropped = new Set(base.extensions.map((extension) => extension.path).filter((path) => !kept.has(path)));
+  if (dropped.size === 0) return { ...base, extensions };
+  const errors = base.errors.filter((error) => (
+    !dropped.has(error.path)
+    && ![...dropped].some((path) => error.error.endsWith(` conflicts with ${path}`))
+  ));
+  const { runtime } = base;
+  runtime.pendingProviderRegistrations = runtime.pendingProviderRegistrations.filter((item) => kept.has(item.extensionPath));
+  runtime.pendingNativeProviderRegistrations = runtime.pendingNativeProviderRegistrations.filter((item) => kept.has(item.extensionPath));
+  runtime.pendingVirtualModelRegistrations = runtime.pendingVirtualModelRegistrations.filter((item) => kept.has(item.extensionPath));
+  return { ...base, extensions, errors };
 }
 
 /**
@@ -981,20 +996,7 @@ export function scopeSubagentExtensions(names: readonly string[], packageRoots?:
       || SUBAGENT_MCP_EXTENSION_PATHS.includes(extension.path)
       || extensionCandidateNames(described[index]).some((name) => wanted.has(name) && owners.get(name)?.size === 1)
     ));
-    const kept = new Set(extensions.map((extension) => extension.path));
-    const dropped = new Set(base.extensions.map((extension) => extension.path).filter((path) => !kept.has(path)));
-    const errors = dropped.size === 0
-      ? base.errors
-      : base.errors.filter((error) => (
-          !dropped.has(error.path)
-          && ![...dropped].some((path) => error.error.endsWith(` conflicts with ${path}`))
-        ));
-    const { runtime } = base;
-    // Registrations queued by a dropped extension's factory would still reach the model runtime.
-    runtime.pendingProviderRegistrations = runtime.pendingProviderRegistrations.filter((item) => kept.has(item.extensionPath));
-    runtime.pendingNativeProviderRegistrations = runtime.pendingNativeProviderRegistrations.filter((item) => kept.has(item.extensionPath));
-    runtime.pendingVirtualModelRegistrations = runtime.pendingVirtualModelRegistrations.filter((item) => kept.has(item.extensionPath));
-    return { ...base, extensions, errors };
+    return pruneDroppedExtensions(base, new Set(extensions.map((extension) => extension.path)));
   };
 }
 

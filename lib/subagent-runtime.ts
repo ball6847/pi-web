@@ -59,6 +59,7 @@ import { writeUnflushedSession } from "./session-file-write";
 import { isThinkingLevel } from "./thinking-levels";
 import { refusal } from "./errors";
 import { excludeToolsOption, loadDisabledTools } from "./disabled-tools";
+import { createDisabledExtensionsOverride, loadDisabledExtensions } from "./disabled-extensions";
 
 interface HostSession {
   readonly inner: AgentSessionLike;
@@ -884,15 +885,21 @@ export function createSubagentController(
         ...(skillsBinding.loaderOptions.extensionFactories ?? []),
         ...projectCommandExtensions,
       ];
+      const packageRoots = configuredPackageRoots(childCwd, agentDir, settingsManager);
       const baseExtensionLoaderOptions = subagentExtensionLoaderOptions(
         { ...profile, mcp: mcpEnabled },
-        configuredPackageRoots(childCwd, agentDir, settingsManager),
+        packageRoots,
       );
-      const extensionsOverride = projectCommandExtensions.length > 0
-        ? (base: Parameters<typeof preferUserProjectCommandExtensions>[0]) => preferUserProjectCommandExtensions(
-            baseExtensionLoaderOptions.extensionsOverride ? baseExtensionLoaderOptions.extensionsOverride(base) : base,
-          )
-        : baseExtensionLoaderOptions.extensionsOverride;
+      const disabledExtensions = await loadDisabledExtensions();
+      const denyDisabledExtensions = createDisabledExtensionsOverride(disabledExtensions, packageRoots);
+      const extensionsOverride = baseExtensionLoaderOptions.extensionsOverride || disabledExtensions.length > 0 || projectCommandExtensions.length > 0
+        ? (base: Parameters<typeof preferUserProjectCommandExtensions>[0]) => {
+            const scoped = denyDisabledExtensions(
+              baseExtensionLoaderOptions.extensionsOverride ? baseExtensionLoaderOptions.extensionsOverride(base) : base,
+            );
+            return projectCommandExtensions.length > 0 ? preferUserProjectCommandExtensions(scoped) : scoped;
+          }
+        : undefined;
       if (!chatOnly) initTheme();
       const services = await createAgentSessionServices({
         cwd: childCwd,
