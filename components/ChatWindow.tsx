@@ -452,8 +452,6 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     onStreamOutput: followStreamOutput,
     isReadingHistory,
   });
-  // This browser's extension header/footer display switches: display-only,
-  // the lines keep arriving so re-enabling shows the current frame at once.
   const extensionFrames = useExtensionFramePreferences();
   const visibleHeader = visibleExtensionHeader(extensionFrames.header, extensionHeader);
   const visibleFooter = visibleExtensionFooter(extensionFrames.footer, extensionFooter);

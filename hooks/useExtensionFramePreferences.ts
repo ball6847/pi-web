@@ -17,8 +17,9 @@ export function setExtensionFramePreference(key: keyof ExtensionFramePreferences
 }
 
 /**
- * The switches as stored, outside a render. An effect of the first render after
- * server rendering sees the server's all-on snapshot; this reads the browser's.
+ * The stored switches for code outside a render. The first render after server
+ * rendering still sees the server all-on snapshot. This function reads browser
+ * storage instead.
  */
 export function getExtensionFramePreferences(): ExtensionFramePreferences {
   return {
@@ -28,7 +29,7 @@ export function getExtensionFramePreferences(): ExtensionFramePreferences {
   };
 }
 
-/** This browser's extension header, footer, and status switches, shared by every component and tab. */
+/** These switches belong to this browser. Every component and tab shares them. */
 export function useExtensionFramePreferences(): ExtensionFramePreferences {
   const header = switches.header.use() === "true";
   const footer = switches.footer.use() === "true";
