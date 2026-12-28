@@ -1,0 +1,448 @@
+{
+  "session": {
+    "id": "review-2026-12-28-002",
+    "reviewed_at": "2026-12-28T10:28:27+07:00",
+    "reviewer": "expert-code-review",
+    "target": {
+      "repository": "ball6847/pi-web (kanban-hub/mockup, untracked worktree content) — re-review round 2 of F-001/F-002/F-003 fixes",
+      "files": [
+        "kanban-hub/mockup/src/App.tsx",
+        "kanban-hub/mockup/src/types.ts",
+        "kanban-hub/mockup/src/features/board/BoardPage.tsx",
+        "kanban-hub/mockup/src/features/board/LaneColumn.tsx",
+        "kanban-hub/mockup/src/features/board/ListView.tsx",
+        "kanban-hub/mockup/src/features/board/SortableCard.tsx",
+        "kanban-hub/mockup/src/features/board/useBoardDrag.ts",
+        "kanban-hub/mockup/src/features/card-detail/CardDetailSheet.tsx",
+        "kanban-hub/mockup/src/features/card-detail/CardDetailSheet.test.tsx",
+        "kanban-hub/mockup/src/features/card-detail/useOpenCard.ts",
+        "kanban-hub/mockup/src/features/board-config/BoardConfigDialog.tsx",
+        "kanban-hub/mockup/src/features/board-config/BoardConfigDialog.test.tsx",
+        "kanban-hub/mockup/src/features/compose/ComposeCardSheet.tsx",
+        "kanban-hub/mockup/src/features/search/SearchPage.tsx",
+        "kanban-hub/mockup/src/features/auth/LoginScreen.tsx",
+        "kanban-hub/mockup/src/features/boards/BoardsPage.tsx",
+        "kanban-hub/mockup/src/features/boards/BoardsSidebar.tsx",
+        "kanban-hub/mockup/src/features/boards/NewBoardDialog.tsx",
+        "kanban-hub/mockup/src/features/settings/SettingsPage.tsx",
+        "kanban-hub/mockup/src/features/theme/ThemeSwitch.tsx",
+        "kanban-hub/mockup/src/lib/api.ts",
+        "kanban-hub/mockup/src/lib/board.ts",
+        "kanban-hub/mockup/src/lib/boards-data.ts",
+        "kanban-hub/mockup/src/lib/boards-data.mutations.test.tsx",
+        "kanban-hub/mockup/src/lib/store.ts",
+        "kanban-hub/mockup/src/lib/ui/MutationErrorNotice.tsx",
+        "kanban-hub/mockup/src/lib/ui/MarkdownField.tsx",
+        "kanban-hub/mockup/src/lib/ui/CopyKeyChip.tsx",
+        "kanban-hub/mockup/src/lib/ui/FormDialog.tsx",
+        "kanban-hub/mockup/src/lib/ui/useSheetFocusTrap.ts",
+        "kanban-hub/mockup/src/lib/ui/read-image-files.ts",
+        "kanban-hub/mockup/src/lib/ui/text.ts",
+        "kanban-hub/mockup/src/main.tsx",
+        "kanban-hub/mockup/src/mocks/handlers.ts",
+        "kanban-hub/mockup/src/data/seed.ts",
+        "kanban-hub/mockup/package.json",
+        "kanban-hub/mockup/vite.config.ts",
+        "kanban-hub/mockup/tsconfig.json"
+      ]
+    },
+    "context": {
+      "language": "typescript",
+      "frameworks": [
+        "React 19",
+        "Vite 6",
+        "TanStack Query 5",
+        "Zustand 5",
+        "React Router 7",
+        "MSW 3",
+        "dnd-kit"
+      ],
+      "review_depth": "expert",
+      "focus_areas": [
+        "correctness",
+        "concurrency",
+        "error-handling",
+        "maintainability",
+        "api-design",
+        "dependency",
+        "data-integrity",
+        "testing",
+        "performance"
+      ]
+    }
+  },
+  "summary": {
+    "verdict": "approve_with_comments",
+    "confidence": 0.9,
+    "overall_score": 4.2,
+    "one_liner": "Approve with comments: F-001/F-002/F-003 verified resolved; remaining issues are minors, incl. snapshot clobbering, config-text rollback semantics, and the undocumented sessionStorage mirror.",
+    "stats": {
+      "files_reviewed": 39,
+      "lines_added": 0,
+      "lines_removed": 0,
+      "findings_total": 15,
+      "findings_by_severity": {
+        "blocker": 0,
+        "major": 0,
+        "minor": 12,
+        "nit": 3
+      }
+    }
+  },
+  "findings": [
+    {
+      "id": "F-004",
+      "severity": "minor",
+      "category": "error-handling",
+      "title": "Boards query failure renders as 'No boards yet' with no retry or re-login path (retained from round 1)",
+      "location": {
+        "file": "kanban-hub/mockup/src/App.tsx",
+        "line_start": 67,
+        "line_end": 109
+      },
+      "description": "Unchanged by this round (out of fix scope). App reads only boardsQuery.data/isLoading; the empty-state guard at 101-109 fires on query error too (401 after rotation/cookie expiry, server down). The new MutationErrorNotice covers mutations only (App.tsx:247, main shell branch), not the boards query, and store.ts still persists authed='1' with no server-session check.",
+      "evidence": "App.tsx:102 'if (!board && authed && !boardsQuery.isLoading)' returns the No-boards screen; no isError reference in App.tsx; MutationErrorNotice mounted only at App.tsx:247.",
+      "impact": "Real-server users with an expired session or down server are told they have no boards, with no retry/logout recovery.",
+      "suggestion": "Render boardsQuery.isError distinctly (error + Retry + Log out); on 401 from useBoards, setAuthed(false).",
+      "suggested_patch": null,
+      "confidence": 0.9
+    },
+    {
+      "id": "F-005",
+      "severity": "minor",
+      "category": "maintainability",
+      "title": "SRP strain in the two big sheets plus duplicated card-action and matcher logic (retained)",
+      "location": {
+        "file": "kanban-hub/mockup/src/features/card-detail/CardDetailSheet.tsx",
+        "line_start": 43,
+        "line_end": 170
+      },
+      "description": "CardDetailSheet grew to 619 lines (was 576) with the reset/owner logic; it still owns header/popover, title, banners+timer, lane stepper, description, tabs, composer and mutations. moveCard/startSession/linkToggle/deleteCard remain duplicated between BoardPage.tsx:62-110 and CardDetailSheet.tsx:126-170 with the hardcoded session literal. The filter matcher remains duplicated: BoardPage.tsx:25-33 vs SearchPage.tsx:5-13 (parity deviation 3: behavior-parity today, drift hazard). SearchPage own query state (deviation 2) remains behavior-parity/intended.",
+      "evidence": "wc -l round 2: CardDetailSheet 619, BoardPage 261, BoardConfigDialog 223, boards-data 189, App 251; matchers at BoardPage.tsx:25-33 and SearchPage.tsx:5-13 both test title/desc/keyOf only.",
+      "impact": "Card-action/session-link/search changes still need 2-3 coordinated edits; the largest file keeps growing.",
+      "suggestion": "Extract cardMatches to lib/board.ts with tests and a useCardActions hook; split CardDetailSheet subcomponents inside its slice.",
+      "suggested_patch": null,
+      "confidence": 0.92
+    },
+    {
+      "id": "F-006",
+      "severity": "minor",
+      "category": "api-design",
+      "title": "DIP/ISP: remaining patchLocalBoard call sites and enlarged boards-data surface (retained, narrowed)",
+      "location": {
+        "file": "kanban-hub/mockup/src/lib/boards-data.ts",
+        "line_start": 29,
+        "line_end": 76
+      },
+      "description": "Improved: BoardPage/CardDetailSheet card moves no longer pre-patch (BoardPage.tsx:62-69 comment + mutate only). Remaining direct cache writers outside boards-data: BoardConfigDialog per-keystroke text patches (46,65,83,108,166 — see F-013), CardDetailSheet mark-as-read/comment-delete (297,461 — see F-017), useBoardDrag drag-over (useBoardDrag.ts:46, now snapshot-guarded). boards-data exports grew (snapshotBoardsData/restoreBoardsData added at 49-57), and LoginScreen still imports api directly (LoginScreen.tsx:5,23; grep-verified sole feature-level api import). Boundaries otherwise hold: exactly one cross-feature import (SettingsPage.tsx:3, documented), zero whole-store destructuring, zero fetch outside api.ts.",
+      "evidence": "grep patchLocalBoard round 2: BoardConfigDialog.tsx:46,65,83,108,166; CardDetailSheet.tsx:297,461; useBoardDrag.ts:46; all other former call sites now route through mutation onMutate (boards-data.ts:91,111,129,183).",
+      "impact": "Cache-shape changes still touch three features; the text-field and local-only sites bypass the new rollback/persistence guarantees.",
+      "suggestion": "Hide remaining cache writes behind intent hooks (usePatchBoardFields buffering, useDeleteComment/useMarkRead when F-017 is scoped in, useLogin).",
+      "suggested_patch": null,
+      "confidence": 0.9
+    },
+    {
+      "id": "F-007",
+      "severity": "minor",
+      "category": "correctness",
+      "title": "URL and store edge cases: unknown slug silently swaps board, unknown ?card= lingers, malformed slug throws, theme value unvalidated (retained)",
+      "location": {
+        "file": "kanban-hub/mockup/src/App.tsx",
+        "line_start": 50,
+        "line_end": 99
+      },
+      "description": "Unchanged: (a) boards.find ?? boards[0] (70) renders the first board under any unknown slug; (b) unknown ?card= returns at 96 leaving the param and any open selection inconsistent; (c) decodeURIComponent(routeSlug) at 51 throws URIError on malformed escapes during render with no error boundary; (d) store.ts:20 casts localStorage kh-theme to ThemePref unvalidated.",
+      "evidence": "App.tsx:51 decodeURIComponent, 70 '?? boards[0]', 96 'if (!cardMatch || ...) return;'; store.ts:20 '(localStorage.getItem(\"kh-theme\") as ThemePref | null) ?? \"system\"'.",
+      "impact": "Pasted links can show the wrong board or white-screen; corrupt local state breaks theme behaviour.",
+      "suggestion": "Redirect unknown slugs, delete unmatched card params, try/catch the decode, validate the stored theme.",
+      "suggested_patch": null,
+      "confidence": 0.88
+    },
+    {
+      "id": "F-008",
+      "severity": "minor",
+      "category": "error-handling",
+      "title": "Async edge plumbing: FileReader promises can never reject, MarkdownField attach can overwrite typing, api.ts assumes JSON/unencoded ids (retained)",
+      "location": {
+        "file": "kanban-hub/mockup/src/lib/ui/read-image-files.ts",
+        "line_start": 1,
+        "line_end": 12
+      },
+      "description": "Unchanged: readImageFilesAsDataUrls registers only onload (never rejects; callers' .catch(()=>undefined) at MarkdownField.tsx:53, CardDetailSheet.tsx:121-123 is dead); MarkdownField attachImages builds from call-time props.value, overwriting typing during reads; App.tsx clipboard catch still shows 'Copied' on failure; api.ts json() parses before checking ok (non-JSON 502 masks status), interpolates ids unencoded, casts payloads without Zod validation; board.ts laneOf returns board.lanes[0] typed Lane (undefined for zero-lane boards).",
+      "evidence": "read-image-files.ts:5-9 onload-only promise; api.ts:4 '(await response.json()) as T'; board.ts:20-21 '?? board.lanes[0]'.",
+      "impact": "Masked HTTP errors, unvalidated payloads, silent attachment loss at the real-server boundary.",
+      "suggestion": "Add onerror/onabort, functional latest-value attach, defensive error-body parsing, encodeURIComponent, Zod-validate boards payloads, explicit empty-lane handling.",
+      "suggested_patch": null,
+      "confidence": 0.87
+    },
+    {
+      "id": "F-009",
+      "severity": "minor",
+      "category": "dependency",
+      "title": "Portability: machine-specific hosts, external font CDN, hardcoded device/board strings (retained)",
+      "location": {
+        "file": "kanban-hub/mockup/vite.config.ts",
+        "line_start": 26,
+        "line_end": 35
+      },
+      "description": "Unchanged: allowedHosts porawits-macbook-pro[.local] + port 5177 (vite.config.ts:29,34); styles.css:1 cdnfonts @import (Manrope fallback intact); deviceId 'ball-macbook' literals in BoardPage/CardDetailSheet session creation and BoardsSidebar.tsx:33; 'kanban-hub.local' SettingsPage.tsx:18; 'pi-web' defaults App.tsx:51/LoginScreen.tsx:25; main.tsx starts MSW unconditionally with no env gate and api.ts has no base-URL/credential config. Counterweight unchanged: lib/board.ts + types.ts remain pure/portable for MCP reuse.",
+      "evidence": "vite.config.ts:29,34; styles.css:1; grep ball-macbook still hits BoardPage, CardDetailSheet, BoardsSidebar and seed fixtures.",
+      "impact": "Other machines/offline/real-server deployment need source edits beyond the documented api.ts repoint; session links mislabel device identity.",
+      "suggestion": "Env-drive host/port/MSW gating, inject device identity, self-host font, derive default board from the boards response.",
+      "suggested_patch": null,
+      "confidence": 0.9
+    },
+    {
+      "id": "F-010",
+      "severity": "minor",
+      "category": "testing",
+      "title": "Testing/drag gap narrowed but open: PointerSensor-only drag, no drag/URL-sync tests, 'dragging paused' copy still false (retained)",
+      "location": {
+        "file": "kanban-hub/mockup/src/features/board/useBoardDrag.ts",
+        "line_start": 27,
+        "line_end": 29
+      },
+      "description": "Improved: 20 tests in 5 files now cover mutation rollback, config persistence and sheet reset (see positives for non-vacuity judgement). Still open: drag uses PointerSensor only (useBoardDrag.ts:29, no KeyboardSensor — keyboard drag absent, jsdom cannot verify drag; parity deviation 5 stands), no tests for useOpenCard URL sync, useSheetFocusTrap, matcher parity, interleaved mutations (F-014) or handlers/sessionStorage (F-015); BoardPage.tsx:174 still prints 'dragging paused' while DndContext stays active under a filter; CardDetailSheet.tsx:83 1s interval still re-renders the whole sheet for any open card, not only running ones.",
+      "evidence": "npm test round 2: 'Test Files 5 passed (5), Tests 20 passed (20)'; grep KeyboardSensor = 0; BoardPage.tsx:174 'dragging paused.'",
+      "impact": "Drag and URL-sync regressions remain undetectable by the suite; keyboard users cannot drag.",
+      "suggestion": "Add KeyboardSensor, extract/test drag decisions as pure functions, test useOpenCard and the F-014/F-015 behaviours; disable drag under filter or fix the copy.",
+      "suggested_patch": null,
+      "confidence": 0.91
+    },
+    {
+      "id": "F-011",
+      "severity": "nit",
+      "category": "readability",
+      "title": "Uncleared feedback timers can clear state early or fire after close (retained)",
+      "location": {
+        "file": "kanban-hub/mockup/src/App.tsx",
+        "line_start": 111,
+        "line_end": 117
+      },
+      "description": "Unchanged: App copyKey 1400ms timeout has no handle (second copy's 'Copied' can be cleared by the first timer); CardDetailSheet deleteArmed 3000ms timeout (now ~line 374) has no cleanup on close/switch. The new MutationErrorNotice timer by contrast does clean up correctly (MutationErrorNotice.tsx:15-19).",
+      "evidence": "App.tsx setTimeout without ref/cleanup; CardDetailSheet setDeleteArmed timeout without cleanup (grep-verified).",
+      "impact": "Cosmetic flicker only.",
+      "suggestion": "Keep timer ids in refs; clear on re-arm and cleanup.",
+      "suggested_patch": null,
+      "confidence": 0.92
+    },
+    {
+      "id": "F-012",
+      "severity": "nit",
+      "category": "style",
+      "title": "BoardConfigDialog still bypasses RHF+Zod and patches cache per keystroke (retained; persistence now correct via blur)",
+      "location": {
+        "file": "kanban-hub/mockup/src/features/board-config/BoardConfigDialog.tsx",
+        "line_start": 37,
+        "line_end": 96
+      },
+      "description": "The dialog still hand-controls inputs and patchLocalBoard-writes the shared cache per keystroke (46,65,83,108,166), re-rendering the board per character, contrary to the AGENTS.md RHF+Zod rule; the blur commit now persists (F-002 fix), so this is convention/perf only. Its rollback semantics are F-013.",
+      "evidence": "No useForm/zod import in BoardConfigDialog.tsx:1-8; onChange handlers call patchLocalBoard at 46,65,83,108,166.",
+      "impact": "No schema validation (empty prefix), keystroke re-renders, convention drift.",
+      "suggestion": "Buffer fields locally (RHF+Zod) and commit on blur/submit through usePatchBoard.",
+      "suggested_patch": null,
+      "confidence": 0.88
+    },
+    {
+      "id": "F-013",
+      "severity": "minor",
+      "category": "error-handling",
+      "title": "Config text fields roll back to the still-typed text, not the last persisted value — notice says 'rolled back' while the unsaved value stays",
+      "location": {
+        "file": "kanban-hub/mockup/src/features/board-config/BoardConfigDialog.tsx",
+        "line_start": 44,
+        "line_end": 51
+      },
+      "description": "New residual of the F-001/F-002 fixes, confirmed as the fixer disclosed. Prefix/notice/reminder (44-92) and lane name/instructions (106-176) patchLocalBoard on every keystroke, so the cache already holds the typed value before onBlur fires usePatchBoard. That mutation's onMutate snapshot (boards-data.ts:69-73, 180-183) therefore captures the typed-but-unsaved value, its optimistic patch is a no-op, and onError restoreBoardsData puts the typed value back — visually nothing rolls back, while MutationErrorNotice announces 'Couldn't save the board — change rolled back'. The server correctly keeps the old value (and, with the sessionStorage mirror, a reload discards the typed text), so this is a truth-in-UI defect, not data loss: the user cannot tell what is saved, and may re-blur to retry only by refocusing the field.",
+      "evidence": "BoardConfigDialog.tsx:46-51 onChange patchLocalBoard then onBlur 'patchBoardMut.mutate({ patch: { prefix: board.prefix } })' where board.prefix is the already-patched cache value; boards-data.ts:182-185 onMutate snapshots then re-applies the same patch; onError at 65 restores that snapshot.",
+      "impact": "After a failed save the dialog displays unsaved text as if present, contradicting the rollback notice; divergence is only revealed by reload/refetch.",
+      "suggestion": "Buffer text fields in local component state and only enter the cache via the mutation (so its snapshot is the persisted value), or snapshot before the first keystroke of an edit session; adjust the notice wording if keeping typed text is the intended UX ('Not saved — your text is still here').",
+      "suggested_patch": null,
+      "confidence": 0.95
+    },
+    {
+      "id": "F-014",
+      "severity": "minor",
+      "category": "concurrency",
+      "title": "Whole-cache snapshot restore clobbers interleaved later writes (mutation-vs-mutation and drag-vs-mutation)",
+      "location": {
+        "file": "kanban-hub/mockup/src/lib/boards-data.ts",
+        "line_start": 60,
+        "line_end": 73
+      },
+      "description": "New. Every mutation snapshots the entire ['boards'] cache in onMutate (after cancelQueries) and onError restores that snapshot wholesale (boards-data.ts:63-67). With two overlapping mutations A (snapshots S0, optimistic A) then B (snapshots S0+A, optimistic B): if B succeeds first (onSuccess installs the server board) and A then fails, A's restore rewinds the cache to S0, erasing B's confirmed change until the next refetch — the server and cache disagree in the opposite direction. useBoardDrag has the same shape: onDragEnd/onDragCancel restore the drag-start snapshot (useBoardDrag.ts:58,70), wiping any mutation that landed mid-drag; and restoreBoardsData with an undefined snapshot removeQueries (boards-data.ts:54-56), so a rollback whose snapshot was undefined deletes the cache entry instead of restoring it (patchLocalBoard/onSuccess then no-op against a missing entry). Single-mutation rollback — the tested path — is correct; the hazard needs genuine overlap (rapid lane moves, title blur + lane step, drag after an in-flight save).",
+      "evidence": "boards-data.ts:64-66 'restoreBoardsData(queryClient, context?.previousBoards)' restores the whole BoardsData; 69-73 snapshot is whole-cache; useBoardDrag.ts:34 snapshots at drag start, 58/70 restore it verbatim.",
+      "impact": "Interleaved failures can resurrect or erase confirmed writes in the visible board until refetch/reload; no test covers the interleaving.",
+      "suggestion": "Rollback per-board/per-card instead of whole-cache (restore only the mutated board, or re-apply later optimistic/confirmed patches), or serialize board mutations through one queue; add an interleaved-mutation test.",
+      "suggested_patch": null,
+      "confidence": 0.82
+    },
+    {
+      "id": "F-015",
+      "severity": "minor",
+      "category": "data-integrity",
+      "title": "MSW sessionStorage mirror contradicts AGENTS.md/README and is unversioned, unvalidated, last-writer-wins across tabs",
+      "location": {
+        "file": "kanban-hub/mockup/src/mocks/handlers.ts",
+        "line_start": 23,
+        "line_end": 47
+      },
+      "description": "New parity/docs finding. handlers.ts now mirrors the whole in-memory db to sessionStorage (loadDb/saveDb 29-45, saveDb called after every mutating handler) so accepted writes survive reload — the right call for the F-002 reload criterion in a mock whose db otherwise lives in page memory, and saveDb's try/catch (39-45, stringify inside the try) correctly prevents quota/JSON failures from breaking handlers. Risks: (1) docs are now false — AGENTS.md:93 still says 'a page reload reseeds from src/data/seed.ts' and README.md:41 says handlers keep an in-memory store; AGENTS.md must be updated to match or the next agent will 'fix' the mirror away. (2) No version/schema check: loadDb JSON.parse-casts any stored value (31-33), so seed/laneTemplate changes during development are silently shadowed by a same-tab persisted db (new tab reseeds; same-tab reload does not), and a parseable-but-stale shape can break rendering. (3) Two tabs: each tab loads its own sessionStorage copy and saveDb writes the whole db, so concurrent tabs diverge and the last saver resurrects the other tab's deleted/renamed state. (4) Quota/perf: every accepted write stringifies the entire db — including data-URL comment/description images — so large boards pay O(db) per keystroke-level write, and once quota is hit persistence silently stops (in-memory still serves, reload then loses writes with no signal).",
+      "evidence": "handlers.ts:26-27 comment 'mirrored to sessionStorage'; 31 'sessionStorage.getItem(DB_STORAGE_KEY)'; 41 setItem(JSON.stringify(db)); AGENTS.md:93 'Durable state does not exist: a page reload reseeds'; README.md:41 'Handlers keep an in-memory board'.",
+      "impact": "Developers trusting the docs misdiagnose stale-board bugs; seed edits appear not to apply; multi-tab mock use corrupts state silently.",
+      "suggestion": "Update AGENTS.md Gotchas + README MSW line to describe the mirror and how to reset it (clear kh-mock-db / new tab); add a version key (e.g. kh-mock-db:v1 with seed hash) and validate the parsed shape before use; consider excluding image payloads or accepting the quota ceiling explicitly in the docs.",
+      "suggested_patch": null,
+      "confidence": 0.93
+    },
+    {
+      "id": "F-016",
+      "severity": "minor",
+      "category": "correctness",
+      "title": "Draft-owner guard gaps: pending image attach can land on the next card; ownership keyed by cardId only, not board",
+      "location": {
+        "file": "kanban-hub/mockup/src/features/card-detail/CardDetailSheet.tsx",
+        "line_start": 514,
+        "line_end": 524
+      },
+      "description": "Residual edge of the otherwise-resolved F-003. The post handler (514-524) correctly drops a text draft whose draftCommentCardIdRef differs from the open card, and typing sets the owner (554). But commentImages are not owner-guarded: the attach handler (597-604) sets the owner then asynchronously appends readImageFilesAsDataUrls results — if the user attaches on card A and switches to B before the read resolves, the reset clears images (87-117) and then the pending promise appends A's images under B; typing anything on B re-stamps the owner to B (554) and the post sails through with A's images. Second gap: reset and ownership compare cardId alone (draftCommentCardIdRef, lastCardIdRef at 75/92-117) — switching directly to a different board's card with the same id skips the reset entirely (title/desc drafts included). Seed ids are globally unique, so this second gap needs server-minted per-board ids to fire.",
+      "evidence": "CardDetailSheet.tsx:602-603 'draftCommentCardIdRef.current = selectedCard.id; readImages(..., (urls) => setCommentImages((imgs) => [...imgs, ...urls]))' — the append runs whenever the promise resolves, regardless of the now-open card; 520 compares only cardId.",
+      "impact": "Images can be posted to the wrong card (the F-003 failure class, narrowed to the async attach path); cross-board same-id cards would inherit drafts wholesale.",
+      "suggestion": "Capture the card id at attach start and append only if it still matches the open card (or invalidate pending reads in the reset effect); key reset/ownership by `${boardId}:${cardId}`.",
+      "suggested_patch": null,
+      "confidence": 0.85
+    },
+    {
+      "id": "F-017",
+      "severity": "minor",
+      "category": "data-integrity",
+      "title": "Parity note (out of fix scope): mark-as-read and comment-delete are still cache-only and resurrect on the next successful write",
+      "location": {
+        "file": "kanban-hub/mockup/src/features/card-detail/CardDetailSheet.tsx",
+        "line_start": 289,
+        "line_end": 302
+      },
+      "description": "Known retained behaviour, severity-assessed as instructed, not upgraded: Mark as read (289-302) and comment delete (461-473) still patchLocalBoard with no mutation. They now diverge more visibly than in round 1: any subsequent successful mutation's onSuccess replaceBoardInCache installs the server board (boards-data.ts:58-59 pattern), immediately resurrecting the deleted comment / unread status, and a reload (now db-backed via sessionStorage, F-015) also reverts them, while neighbouring actions persist. This is inconsistent durability within one sheet, but the actions are low-stakes (a status flag, a comment the author can re-delete) and were explicitly outside the F-002 lane scope.",
+      "evidence": "CardDetailSheet.tsx:297 and 461 are the only remaining feature-level patchLocalBoard writes besides config keystrokes and drag-over (grep-verified); no usePatchCard call accompanies either.",
+      "impact": "Deleted comments and read-state silently come back after the next save or reload; user may believe a comment was deleted when it was not.",
+      "suggestion": "When scoped in, route both through usePatchCard (status/comments patch) so they inherit snapshot/rollback/notice; until then, treat as accepted mock behaviour and note it beside F-015's docs update.",
+      "suggested_patch": null,
+      "confidence": 0.95
+    },
+    {
+      "id": "F-018",
+      "severity": "nit",
+      "category": "readability",
+      "title": "MutationErrorNotice: a repeat failure with the same message does not restart the 6s dismissal timer",
+      "location": {
+        "file": "kanban-hub/mockup/src/lib/ui/MutationErrorNotice.tsx",
+        "line_start": 15,
+        "line_end": 19
+      },
+      "description": "New. The auto-dismiss effect depends on the mutationError string; setMutationError with an identical message leaves the selector value unchanged, so the effect does not re-run and the second failure can vanish almost immediately on the first failure's timer. Different messages do reset correctly, manual dismiss works, and the timer is cleaned up on change/unmount. Cosmetic duplication: NewBoardDialog failures now show both the inline isError (NewBoardDialog.tsx:37) and the global notice.",
+      "evidence": "MutationErrorNotice.tsx:16-18 'if (!mutationError) return; const timer = setTimeout(..., 6000)' with deps [mutationError, setMutationError] — same-string re-set is indistinguishable from no change.",
+      "impact": "A rapid repeat failure may be missed by the user; no state corruption.",
+      "suggestion": "Store {message, id} (incrementing) in the store so each failure restarts the timer; optionally drop NewBoardDialog's inline duplicate.",
+      "suggested_patch": null,
+      "confidence": 0.88
+    }
+  ],
+  "positives": [
+    {
+      "title": "RESOLVED F-001 — snapshot/rollback + global error notice verified in code and test",
+      "detail": "boards-data.ts:69-73 snapshotBeforePatch (cancelQueries then whole-cache snapshot) is wired as onMutate for all six mutations (91,111,129,145,155,180-183 context: usePatchCard/useDeleteCard/useAddComment optimistic-patch inside onMutate, useCreateCard/useCreateBoard snapshot-only), and boardsMutationError (63-67) restores the snapshot and sets the exact plain-words store message for every hook. Callers no longer pre-patch card moves (BoardPage.tsx:62-69, CardDetailSheet.tsx:126-133 comments + mutate-only). Drag snapshots at drag-start (useBoardDrag.ts:27,34), restores on cancel (70), and on drop rewinds then lets the mutation re-snapshot/re-patch so a failed drop returns to the pre-drag state (52-68). MutationErrorNotice (role='alert', 6s auto-dismiss with cleanup, manual dismiss) is mounted once at App.tsx:247 with its single .mutation-error class (styles.css:178). Comment drafts clear only in the mutate onSuccess callback (CardDetailSheet.tsx:526-547), so a failed post keeps the draft. Non-vacuity: boards-data.mutations.test.tsx drives a deferred-rejecting api.patchCard, asserts the optimistic title appears mid-flight then rolls back to 'Original title' with the exact store message, plus a lane-rename rollback — both fail on the round-1 code (no onMutate/onError existed). Residuals are F-013/F-014/F-018, all minor/nit."
+    },
+    {
+      "title": "RESOLVED F-002 — lane persistence verified end-to-end (with the sessionStorage deviation accepted, docs flagged)",
+      "detail": "BoardConfigDialog: lane rename blur (106-115), instructions blur (164-176), move up/down immediate (118-137), delete sending {lanes, cards} so removeLaneFromBoard-rehomed cards reach the server (140-152), add lane immediate (182-205); BoardPage lane menu move/delete likewise mutate {lanes} / {lanes, cards} (BoardPage.tsx:205-217). MSW PATCH /api/boards Object.assign applies lanes+cards together (handlers.ts:180-189) and saveDb mirrors accepted writes so a reload keeps them (handlers.ts:23-45). BoardConfigDialog.test.tsx uses a fake server board behind mocked api.boards/patchBoard and asserts the SERVER copy after rename-blur, move, delete-with-card-rehomed-to-backlog, instructions-blur and add — it fails on round-1 code (patchBoard was never called for lanes). The sessionStorage deviation itself is the correct call for the reload criterion (the in-memory mock otherwise cannot survive reload), with its risks and the stale AGENTS.md:93/README.md:41 text captured as F-015."
+    },
+    {
+      "title": "RESOLVED F-003 — full ephemeral reset + draft-owner guard verified; reset now matches stated intent",
+      "detail": "CardDetailSheet reset effect (87-117) now clears runSeconds/title/desc/descEditing/olderLoaded/deleteArmed/detailFull/draftComment/commentImages and draftCommentCardIdRef both when another card opens AND when the sheet closes (selectedCard null branch, 88-103); the post handler additionally drops any draft whose owner ref is not the open card (514-524). CardDetailSheet.test.tsx selects card A, types a draft, expands full, switches the store selection to B and asserts title B, empty composer, no .full class and commentMutate never called, plus a close/reopen draft-clear test — both fail on round-1 code. Parity deviation (1) now matches AGENTS.md intent ('resets when the sheet closes or another card opens'). Residual async-attach/board-key gaps are F-016 (minor)."
+    },
+    {
+      "title": "Gates re-run round 2 (2026-12-28) — all green, test count claim confirmed",
+      "detail": "Format checked non-destructively with prettier --check (the format script is --write; review-only): exit 0, all files formatted. typecheck: exit 0. lint: exit 0 with exactly the one tolerated cardForm.watch warning (ComposeCardSheet.tsx:120). test: exit 0, 5 files / 20 tests (14 round-1 + exactly the 6 claimed new: 2 mutations + 2 config + 2 card-detail), all passing. build: exit 0. The 6 new tests were inspected for non-vacuity: each asserts server/store/visible state that the round-1 code could not produce (rollback+exact error string, server-side lane state incl. rehomed cards, draft+expanded cleared with no post). Not covered by new tests: drag paths, interleaved mutations (F-014), comment-draft retention on failure (code-verified at CardDetailSheet.tsx:526-547), handlers/sessionStorage (F-015)."
+    },
+    {
+      "title": "Boundaries and parity otherwise preserved",
+      "detail": "Cross-feature imports still exactly the one documented settings→theme exception; features still reach data only via boards-data hooks (direct api import remains only LoginScreen, F-006); session-link shape, card-key composition and API shapes unchanged; create-card/create-board flows unchanged in shape, now with global failure notice on top of NewBoardDialog's inline error. Parity refresh: (1) card-detail reset — now parity with stated intent (F-003 resolved); (2) search own query state — parity; (3) board-local matcher — parity, drift hazard retained in F-005; (4) create-card/board-config flows — parity, config now also persists lanes (intended F-002 change); (5) drag PointerSensor-only — still automation-unverifiable (F-010). New parity item: mock persistence — accepted writes now survive same-tab reload via sessionStorage instead of reseeding (deviation judged correct for the reload criterion; docs update owed, F-015). Exceptional-quality +0.5 retained for gate cleanliness, boundary discipline and non-vacuous fix tests."
+    }
+  ],
+  "metrics": {
+    "maintainability": 6,
+    "readability": 6,
+    "security": 8,
+    "performance": 7,
+    "test_coverage_delta": "+6 tests (14 → 20, 5 files): mutation rollback, board-config persistence, card-detail draft isolation — all judged non-vacuous against round-1 code; drag/URL-sync/handlers still untested"
+  },
+  "action_items": [
+    {
+      "priority": 1,
+      "action": "Fix config text-field rollback semantics: buffer fields locally so the mutation snapshot holds the persisted value, or reword the notice (F-013)",
+      "owner": "author",
+      "blocks_merge": false,
+      "finding_refs": ["F-013"]
+    },
+    {
+      "priority": 2,
+      "action": "Make rollback interleaving-safe (per-board restore or serialized board mutations) and handle the undefined-snapshot restore; add an interleaved-mutation test (F-014)",
+      "owner": "author",
+      "blocks_merge": false,
+      "finding_refs": ["F-014"]
+    },
+    {
+      "priority": 3,
+      "action": "Update AGENTS.md Gotchas + README MSW line for the sessionStorage mirror (reset instructions, version/validate the stored db) (F-015)",
+      "owner": "author",
+      "blocks_merge": false,
+      "finding_refs": ["F-015"]
+    },
+    {
+      "priority": 4,
+      "action": "Owner-guard pending comment-image attaches and key draft ownership/reset by boardId:cardId (F-016)",
+      "owner": "author",
+      "blocks_merge": false,
+      "finding_refs": ["F-016"]
+    },
+    {
+      "priority": 5,
+      "action": "When scoped in, persist mark-as-read and comment-delete through usePatchCard; add a distinct boards-query error state in App (F-017, F-004)",
+      "owner": "author",
+      "blocks_merge": false,
+      "finding_refs": ["F-017", "F-004"]
+    },
+    {
+      "priority": 6,
+      "action": "Backlog from round 1: shared matcher/useCardActions extraction, intent-level data hooks + useLogin, URL/store edge hardening, FileReader/api validation, portability env pass, KeyboardSensor + drag/URL tests, timer cleanups, RHF+Zod config form, notice timer restart on repeat failures",
+      "owner": "team",
+      "blocks_merge": false,
+      "finding_refs": ["F-005", "F-006", "F-007", "F-008", "F-009", "F-010", "F-011", "F-012", "F-018"]
+    }
+  ],
+  "open_questions": [
+    {
+      "question": "Should the MutationErrorNotice wording change for config text fields (F-013) — is keeping the typed text after a failed save the intended UX ('not saved, text kept') rather than a rollback to persisted text?",
+      "blocking": false,
+      "raised_by_finding": "F-013"
+    },
+    {
+      "question": "Is whole-cache snapshot rollback acceptable given the single-user, single-tab product scope, or should board mutations be serialized before the real-server swap (F-014)?",
+      "blocking": false,
+      "raised_by_finding": "F-014"
+    },
+    {
+      "question": "Mock persistence policy: should the sessionStorage mirror get a version/seed-hash key so seed edits during development take effect without manually clearing kh-mock-db (F-015)?",
+      "blocking": false,
+      "raised_by_finding": "F-015"
+    },
+    {
+      "question": "Pre-refactor monolith still unavailable (kanban-hub/ untracked): parity remains intent-based. Real-server auth (HttpOnly cookie vs persisted authed boolean, F-004) and keyboard-drag scope (F-010) still await owner answers from round 1.",
+      "blocking": false
+    }
+  ],
+  "metadata": {
+    "schema_version": "1.0.0",
+    "generator": "expert-code-review",
+    "model": "muse-wonder-1.0-contributor"
+  }
+}
