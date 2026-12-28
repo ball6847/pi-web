@@ -26,7 +26,8 @@ import { diffGapLabel, parseUnifiedPatch, unifiedDiffLines, type SplitDiffCell, 
 import { editPreviewFile } from "@/lib/edit-preview";
 import { applyPatchPreviewToFiles, applyPatchResultHasFailures, extractApplyPatchPaths, getApplyPatchInputText, parseApplyPatchInput } from "@/lib/apply-patch";
 import { isApplyPatchToolName, isEditToolName, isWriteToolName } from "@/lib/tool-names";
-import { isToolCallExpanded, setToolCallExpanded } from "@/lib/tool-call-expansion";
+import { setToolCallExpanded, toolCallExpansionOverride } from "@/lib/tool-call-expansion";
+import { isToolCallAutoExpandEnabled, TOOL_CALL_AUTO_EXPAND_EVENT, toolCallAutoExpandCategory } from "@/lib/tool-call-auto-expand-preference";
 import { isThinkingExpandedByDefault, THINKING_EXPANDED_EVENT } from "@/lib/thinking-expansion-preference";
 import { TurnWrittenFiles } from "./TurnWrittenFiles";
 import type { WrittenFile } from "@/lib/turn-written-files";
@@ -1208,7 +1209,10 @@ function ToolCallBlock({ block, result, notRun, duration, startedAt, clock, onOp
     status: webCardStatus,
     ...(result ? { result: { content: result.content, details: result.details } } : {}),
   }), [block.toolCallId, block.toolName, block.input, webCardStatus, result]);
-  const [expanded, setExpanded] = useState(() => isToolCallExpanded(block.toolCallId));
+  const isStreamingInput = block.rawInput !== undefined;
+  const autoExpandCategory = toolCallAutoExpandCategory(block.toolName, result ? getMessageImages(result.content).length > 0 : false);
+  const autoExpandDefault = useCallback(() => autoExpandCategory !== null && !isStreamingInput && isToolCallAutoExpandEnabled(autoExpandCategory), [autoExpandCategory, isStreamingInput]);
+  const [expanded, setExpanded] = useState(() => toolCallExpansionOverride(block.toolCallId) ?? autoExpandDefault());
   const { ref: headerRef, holdPlace } = useFoldInPlace<HTMLDivElement>(expanded);
   const toggleExpanded = () => {
     const next = !expanded;
@@ -1216,12 +1220,19 @@ function ToolCallBlock({ block, result, notRun, duration, startedAt, clock, onOp
     setToolCallExpanded(block.toolCallId, next);
     setExpanded(next);
   };
+  useEffect(() => {
+    const followAutoExpand = () => {
+      if (toolCallExpansionOverride(block.toolCallId) === undefined) setExpanded(autoExpandDefault());
+    };
+    followAutoExpand();
+    window.addEventListener(TOOL_CALL_AUTO_EXPAND_EVENT, followAutoExpand);
+    return () => window.removeEventListener(TOOL_CALL_AUTO_EXPAND_EVENT, followAutoExpand);
+  }, [autoExpandDefault, block.toolCallId]);
   const writtenFileText = getWrittenFileText(block);
   const inputStr = writtenFileText ?? getToolCallInputText(block);
   // A read's text and a write's take their file's colors, as in pi's TUI; an error does not.
   const filePath = toolFilePath(block);
   const readPath = block.toolName === "read" && !result?.isError ? filePath : null;
-  const isStreamingInput = block.rawInput !== undefined;
   const isEditTool = isEditToolName(block.toolName);
   const resultDiff = result && !result.isError ? getResultDiff(result) : null;
   // A call that names no file (an anchor-addressed edit) is labelled with the

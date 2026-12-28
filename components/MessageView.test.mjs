@@ -1040,6 +1040,98 @@ test("shows tool-result images only when the tool call is expanded", (t) => {
   assert.match(html, /captured-1280x720/);
 });
 
+function renderWithAutoExpand(preferences, block, result) {
+  const previousWindow = globalThis.window;
+  globalThis.window = {
+    localStorage: {
+      getItem: (key) => (key === "pi-tool-call-auto-expand" ? JSON.stringify(preferences) : null),
+    },
+  };
+  clearExpandedToolCalls();
+  try {
+    return renderMessage({
+      role: "assistant",
+      provider: "anthropic",
+      model: "claude-test",
+      content: [block],
+    }, { toolResults: new Map(result ? [[block.toolCallId, result]] : []) });
+  } finally {
+    clearExpandedToolCalls();
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+}
+
+test("auto-expands a tool card for each enabled category", () => {
+  const editBlock = {
+    type: "toolCall",
+    toolCallId: "call-auto-edit",
+    toolName: "edit",
+    input: { path: "/tmp/file.txt", edits: [{ oldText: "two", newText: "TWO" }] },
+  };
+  const cases = [
+    {
+      id: "imageRead",
+      preferences: { imageRead: true },
+      block: { type: "toolCall", toolCallId: "call-auto-image-read", toolName: "read", input: { path: "chart.png" } },
+      result: { role: "toolResult", toolCallId: "call-auto-image-read", content: [{ type: "text", text: "captured-image" }, { type: "image", data: "YWJj", mimeType: "image/png" }] },
+      body: "captured-image",
+    },
+    {
+      id: "write",
+      preferences: { write: true },
+      block: { type: "toolCall", toolCallId: "call-auto-write", toolName: "write", input: { path: "src/auto.ts", content: "auto write body\n" } },
+      result: undefined,
+      body: "auto write body",
+    },
+    {
+      id: "edit",
+      preferences: { edit: true },
+      block: editBlock,
+      result: {
+        role: "toolResult",
+        toolCallId: editBlock.toolCallId,
+        content: [{ type: "text", text: "ok" }],
+        details: { patch: ["--- /tmp/file.txt", "+++ /tmp/file.txt", "@@ -1,2 +1,2 @@", " one", "-two", "+TWO"].join("\n") },
+      },
+      body: ">two<",
+    },
+    {
+      id: "applyPatch",
+      preferences: { applyPatch: true },
+      block: { type: "toolCall", toolCallId: "call-auto-patch", toolName: "apply_patch", input: { input: "*** Begin Patch\n*** Add File: src/new.ts\n+fresh\n*** End Patch" } },
+      result: undefined,
+      body: "fresh",
+    },
+  ];
+  for (const { id, preferences, block, result, body } of cases) {
+    const html = renderWithAutoExpand(preferences, block, result);
+    assert.match(html, /aria-expanded="true"/, id);
+    assert.ok(html.includes(body), id);
+  }
+});
+
+test("keeps a text-only read collapsed when only image reads auto-expand", () => {
+  const block = { type: "toolCall", toolCallId: "call-auto-text-read", toolName: "read", input: { path: "notes.txt" } };
+  const result = { role: "toolResult", toolCallId: block.toolCallId, content: [{ type: "text", text: "plain read body" }] };
+  const html = renderWithAutoExpand({ imageRead: true }, block, result);
+  assert.match(html, /aria-expanded="false"/);
+  assert.doesNotMatch(html, /plain read body/);
+});
+
+test("keeps a tool card collapsed when its auto-expand preference is off", () => {
+  const block = { type: "toolCall", toolCallId: "call-auto-off", toolName: "write", input: { path: "src/off.ts", content: "hidden write body\n" } };
+  const html = renderWithAutoExpand({}, block, undefined);
+  assert.match(html, /aria-expanded="false"/);
+  assert.doesNotMatch(html, /hidden write body/);
+});
+
+test("keeps a tool card collapsed while its input streams even when its category auto-expands", () => {
+  const block = { type: "toolCall", toolCallId: "call-auto-streaming-edit", toolName: "edit", input: {}, rawInput: '{"path":"a.ts","edits":[{"oldText":"x' };
+  const html = renderWithAutoExpand({ edit: true }, block, undefined);
+  assert.match(html, /aria-expanded="false"/);
+});
+
 test("uses the unanswered truncation notice for an empty length reply", () => {
   // A nearly full context can clamp the output so far that nothing, not even
   // thinking, comes back; the notice must not blame thinking alone.
