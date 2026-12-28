@@ -2,8 +2,9 @@ name: Windows App
 
 # Builds Pi Web for Windows (packaging/windows) for x64 and arm64 from the
 # tagged commit's own build, tests the x64 zip on the runner, and
-# attaches the zips to the tag's GitHub Release, which it creates as a draft
-# when missing (docs/release.md, step 5), as the macOS App workflow does.
+# attaches the zips, each with the file its update check reads, to the tag's
+# GitHub Release, which it creates as a draft when missing (docs/release.md,
+# step 5), as the macOS App workflow does.
 # Pull requests that touch the app, and manual runs, only build the zips as
 # workflow artifacts.
 
@@ -14,9 +15,12 @@ on:
     paths:
       - "packaging/windows/**"
       - "packaging/locales/**"
+      - "packaging/easytier/**"
+      - "packaging/phone-access/**"
       - "packaging/node-version"
       - "packaging/exit-with-app.cjs"
       - "packaging/slim-next.mjs"
+      - "packaging/update-feed.mjs"
       - ".github/workflows/windows-app.yml"
   workflow_dispatch:
 
@@ -70,7 +74,11 @@ jobs:
       #    it listens on every interface and asks the LAN address for the
       #    password. The port chosen in the menu (stored too) wins over PORT.
       #    It is started as at login, and its Start at Login entry, left with
-      #    another folder's path, follows it to this one.
+      #    another folder's path, follows it to this one;
+      # 3. with phone access on instead, it listens on 127.0.0.1 alone, and a
+      #    "phone" on this runner opens Pi Web over EasyTier with the setup
+      #    page's configuration (phone-access/e2e.mjs). easytier-core.exe ends
+      #    with the app too.
       - name: Start the x64 app
         shell: powershell
         run: |
@@ -110,7 +118,10 @@ jobs:
           $feed = Join-Path $env:RUNNER_TEMP "feed"
           $feedLog = Join-Path $env:RUNNER_TEMP "feed.log"
           New-Item -ItemType Directory $feed | Out-Null
-          Set-Content (Join-Path $feed "latest.json") '{"tag_name":"v99.0.0","assets":[{"name":"Pi-Web-windows-x64.zip","browser_download_url":"http://127.0.0.1:8765/Pi-Web-windows-x64.zip"}]}'
+          # This build's own file, as a later release would carry it.
+          $next = Get-Content packaging/windows/out/Pi-Web-windows-x64.json -Raw | ConvertFrom-Json
+          $next.version = "99.0.0"
+          Set-Content (Join-Path $feed "latest.json") ($next | ConvertTo-Json)
           $server = Start-Process python -ArgumentList "-m", "http.server", "8765", "--bind", "127.0.0.1" -WorkingDirectory $feed -PassThru -WindowStyle Hidden -RedirectStandardError $feedLog
           $env:PI_WEB_UPDATE_URL = "http://127.0.0.1:8765/latest.json"
           # The app asks once, 5 s after it starts, then a day later: a feed
@@ -172,17 +183,58 @@ jobs:
           if ($wrong -ne "401" -or $right -ne "200") { throw "the password check did not hold" }
           Stop-App $app
 
+          # 3. Phone access. The switch of 2. is still on, but its password goes:
+          # with a new first one, it must stay off.
+          Remove-Item (Join-Path $env:LOCALAPPDATA "Pi Web\remote-access-password")
+          $remote = [System.Reflection.Assembly]::LoadFile($exe).GetType("PiWeb.RemoteAccess")
+          $null = $remote.GetMethod("SetFirstPassword").Invoke($null, @($password))
+          Set-ItemProperty -Path "HKCU:\Software\Pi Web" -Name PhoneAccess -Value 1 -Type DWord
+          # An earlier build's key file, with less in it: phone access starts with it.
+          Set-Content (Join-Path $env:LOCALAPPDATA "Pi Web\phone-access.json") '{"networkName":"pi-web-0123456789abcdef","networkSecret":"made-up-for-this-runner-0123456789","nodes":null}'
+          $app = Start-Process -FilePath $exe -PassThru
+          $null = Wait-Page "http://127.0.0.1:$port/login"
+          $listen = @(Get-NetTCPConnection -LocalPort $port -State Listen | ForEach-Object { $_.LocalAddress })
+          "listening on: $($listen -join ', ')"
+          if (($listen -join ",") -ne "127.0.0.1") { throw "phone access opened Pi Web's port to the network" }
+          $core = Join-Path $dir "Pi Web\payload\easytier\easytier-core.exe"
+          & node packaging/phone-access/e2e.mjs $core (Join-Path $env:LOCALAPPDATA "Pi Web\Logs\phone-access.log") $port $password
+          if ($LASTEXITCODE) { throw "the phone did not reach Pi Web" }
+          function Assert-NoTunnel($when) {
+            for ($i = 0; $i -lt 20; $i++) {
+              if (-not @(Get-Process easytier-core -ErrorAction SilentlyContinue).Count) { return "no tunnel $when" }
+              Start-Sleep -Milliseconds 500
+            }
+            throw "easytier-core.exe still runs $when"
+          }
+          Stop-App $app
+          Assert-NoTunnel "after the app ended"
+
+          # The server ends on its own: the app says so in a dialog, which nobody
+          # answers here, and the tunnel is gone already.
+          $app = Start-Process -FilePath $exe -PassThru
+          $null = Wait-Page "http://127.0.0.1:$port/login"
+          for ($i = 0; $i -lt 40 -and -not @(Get-Process easytier-core -ErrorAction SilentlyContinue).Count; $i++) { Start-Sleep -Milliseconds 500 }
+          if (-not @(Get-Process easytier-core -ErrorAction SilentlyContinue).Count) { throw "no tunnel to begin with" }
+          & $ours | Where-Object { $_.CommandLine -like "*pi-web.js*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+          Assert-NoTunnel "while the app shows the error"
+          if ($app.HasExited) { throw "the app showed no error" }
+          Stop-Process -Id $app.Id -Force
+
       # One artifact per architecture, so a tester downloads only the one
       # they need (an artifact downloads as a zip of everything in it).
       - uses: actions/upload-artifact@v7
         with:
           name: pi-web-windows-x64
-          path: packaging/windows/out/Pi-Web-windows-x64.zip
+          path: |
+            packaging/windows/out/Pi-Web-windows-x64.zip
+            packaging/windows/out/Pi-Web-windows-x64.json
           if-no-files-found: error
       - uses: actions/upload-artifact@v7
         with:
           name: pi-web-windows-arm64
-          path: packaging/windows/out/Pi-Web-windows-arm64.zip
+          path: |
+            packaging/windows/out/Pi-Web-windows-arm64.zip
+            packaging/windows/out/Pi-Web-windows-arm64.json
           if-no-files-found: error
 
   release:
@@ -208,4 +260,4 @@ jobs:
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
             || gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes "" \
             || gh release view "$GITHUB_REF_NAME" >/dev/null
-          gh release upload "$GITHUB_REF_NAME" Pi-Web-windows-*.zip --clobber
+          gh release upload "$GITHUB_REF_NAME" Pi-Web-windows-*.zip Pi-Web-windows-*.json --clobber
