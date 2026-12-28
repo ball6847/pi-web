@@ -5,7 +5,7 @@ import { KANBAN_COMMENT_MAX, KANBAN_SEARCH_DEFAULT_LIMIT, KANBAN_SEARCH_MAX_LIMI
 /** Flat parameters keep provider schemas and the web's argument rows simple. */
 export const KanbanToolParameters = Type.Object({
   action: StringEnum(["read", "search", "create", "update", "comment"] as const),
-  cwd: Type.Optional(Type.String({ minLength: 1, description: "Another project's folder (its repository top level) for cross-project access. Omit for this session's project. Read with the target cwd before writing to it." })),
+  cwd: Type.Optional(Type.String({ minLength: 1, description: "Another project's folder (its repository top level) for cross-project access. The target must be a project already open in pi-web: it has a session there or was added as a project. Omit for this session's project. Read with the target cwd before writing to it." })),
   cardId: Type.Optional(Type.String({ minLength: 1, description: "read: one card in full. comment: any card on this board. update: your card or an unlinked card; omit for your linked card." })),
   query: Type.Optional(Type.String({ description: "search: literal text, matched against title or description. Empty lists the first cards." })),
   laneId: Type.Optional(Type.String({ minLength: 1, description: "search: only this lane. create/update: the target lane (a work lane claims the card for this session)." })),

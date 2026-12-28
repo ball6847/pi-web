@@ -825,7 +825,12 @@ export async function executeKanbanToolRequest(
     checkKanbanSignal(signal);
     const explicitCwd = request.cwd;
     const valid = await validateKanbanCwd(explicitCwd ?? cwd);
-    if (!valid.ok) return valid;
+    if (!valid.ok) {
+      if (explicitCwd !== undefined && valid.code === "cwd-denied") {
+        return failure("cwd-denied", `Access denied: ${explicitCwd} is not a project pi-web knows yet. Cross-project kanban can only name a project that is open in pi-web: it has a session there or was added as a project. Open that project once in pi-web, then retry.`);
+      }
+      return valid;
+    }
     if (explicitCwd !== undefined) {
       const subdir = await explicitRepoSubdirRefusal(valid.cwd);
       if (subdir) return subdir;
