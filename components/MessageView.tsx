@@ -8,7 +8,11 @@ import { EXPANDABLE_TITLE_STYLE, ExpandableBlock } from "./ExpandableBlock";
 import { splitSessionReferences } from "@/lib/session-reference-block";
 import { ImagePreview } from "./ImagePreview";
 import { ThinkingIcon } from "./ThinkingIcon";
-import { FileText } from "./HighlightedText";
+import { FileText, HighlightedText } from "./HighlightedText";
+import { languageOfFile } from "@/lib/file-languages";
+import { SOURCE_HIGHLIGHT_MAX_LINES } from "@/lib/file-viewer-source";
+import { useTheme } from "@/hooks/useTheme";
+import { usePrismLanguage } from "@/hooks/usePrismLanguages";
 import { copyText } from "@/lib/clipboard";
 import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
@@ -1293,6 +1297,7 @@ function ToolCallBlock({ block, result, notRun, duration, startedAt, clock, onOp
   const divider = isError ? "1px solid rgba(248,113,113,0.25)" : pending ? "1px solid var(--border)" : "1px solid rgba(34,197,94,0.2)";
 
   const background = isError ? "rgba(248,113,113,0.05)" : pending ? "var(--bg-subtle)" : "rgba(34,197,94,0.04)";
+  const writtenFileView = codemode === null && writtenFileText !== null && filePath !== null;
 
   return (
     <div
@@ -1416,6 +1421,7 @@ function ToolCallBlock({ block, result, notRun, duration, startedAt, clock, onOp
               borderTop: divider,
               whiteSpace: "pre-wrap",
               wordBreak: "break-all",
+              ...(writtenFileView ? WRITTEN_FILE_BOX_STYLE : {}),
             }}
           >
             {codemode
@@ -1537,13 +1543,18 @@ function SplitFilesView({ files, noToolHeader = false }: { files: SplitDiffFile[
   return <PatchDiffFiles files={files} layout={layout} noToolHeader={noToolHeader} />;
 }
 
+const PATCH_CARD_MAX_HEIGHT = 560;
+
+const WRITTEN_FILE_BOX_STYLE: CSSProperties = { maxHeight: PATCH_CARD_MAX_HEIGHT, overflowX: "hidden" };
+
 export function PatchDiffFiles({ files, layout, noToolHeader = false }: { files: SplitDiffFile[]; layout: PatchDiffLayout; noToolHeader?: boolean }) {
   const { t } = useI18n();
+  const { isDark } = useTheme();
   const multipleFiles = files.length > 1;
   const showHeader = (file: SplitDiffFile) => multipleFiles || (noToolHeader && Boolean(file.oldPath || file.newPath));
 
   return (
-    <div style={{ maxHeight: 560, overflowY: "auto", overflowX: "hidden", background: "var(--bg)" }}>
+    <div style={{ maxHeight: PATCH_CARD_MAX_HEIGHT, overflowY: "auto", overflowX: "hidden", background: "var(--bg)" }}>
       {files.map((file, fileIndex) => (
         <div
           key={fileIndex}
@@ -1594,34 +1605,64 @@ export function PatchDiffFiles({ files, layout, noToolHeader = false }: { files:
             </div>
           )}
 
-          {layout === "split" && (
-          <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)" }}>
-            {file.rows.map((row, rowIndex) => {
-              if (row.type === "hunk") {
-                return null;
-              }
-              if (row.type === "gap") {
-                return <DiffGapRow key={rowIndex} gap={row} />;
-              }
-
-              return (
-                <div key={rowIndex} style={{ display: "contents" }}>
-                  <SplitDiffCellView cell={row.left} side="left" />
-                  <SplitDiffCellView cell={row.right} side="right" />
-                </div>
-              );
-            })}
-          </div>
-          )}
-
-          {layout === "stacked" && unifiedDiffLines(file).map((line, lineIndex) => (
-            line.type === "gap"
-              ? <DiffGapRow key={lineIndex} gap={line} />
-              : <StackedDiffLineView key={lineIndex} line={line} />
-          ))}
+          <PatchDiffFileRows file={file} layout={layout} isDark={isDark} />
         </div>
       ))}
     </div>
+  );
+}
+
+interface DiffCodeColors {
+  language: string;
+  isDark: boolean;
+}
+
+function useDiffFileColors(file: SplitDiffFile, stacked: Array<UnifiedDiffLine | SplitDiffGap>, layout: PatchDiffLayout, isDark: boolean): DiffCodeColors | null {
+  const language = languageOfFile(stackedFilePath(file));
+  const splitLines = file.rows.filter((row) => row.type === "line").length;
+  const stackedLines = stacked.filter((line) => line.type !== "gap").length;
+  const paintedLines = layout === "split" ? splitLines * 2 : stackedLines;
+  const prismReady = usePrismLanguage(language, language !== "text" && paintedLines <= SOURCE_HIGHLIGHT_MAX_LINES);
+  if (language === "text" || paintedLines > SOURCE_HIGHLIGHT_MAX_LINES || !prismReady) return null;
+  return { language, isDark };
+}
+
+function PatchDiffFileRows({ file, layout, isDark }: {
+  file: SplitDiffFile;
+  layout: PatchDiffLayout;
+  isDark: boolean;
+}) {
+  const stacked = useMemo(() => unifiedDiffLines(file), [file]);
+  const colors = useDiffFileColors(file, stacked, layout, isDark);
+
+  return (
+    <>
+      {layout === "split" && (
+      <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)" }}>
+        {file.rows.map((row, rowIndex) => {
+          if (row.type === "hunk") {
+            return null;
+          }
+          if (row.type === "gap") {
+            return <DiffGapRow key={rowIndex} gap={row} />;
+          }
+
+          return (
+            <div key={rowIndex} style={{ display: "contents" }}>
+              <SplitDiffCellView cell={row.left} side="left" colors={colors} />
+              <SplitDiffCellView cell={row.right} side="right" colors={colors} />
+            </div>
+          );
+        })}
+      </div>
+      )}
+
+      {layout === "stacked" && stacked.map((line, lineIndex) => (
+        line.type === "gap"
+          ? <DiffGapRow key={lineIndex} gap={line} />
+          : <StackedDiffLineView key={lineIndex} line={line} colors={colors} />
+      ))}
+    </>
   );
 }
 
@@ -1651,10 +1692,11 @@ function stackedFilePath(file: SplitDiffFile): string {
   return file.oldPath || file.newPath || "";
 }
 
-function StackedDiffLineView({ line }: { line: UnifiedDiffLine }) {
+function StackedDiffLineView({ line, colors }: { line: UnifiedDiffLine; colors: DiffCodeColors | null }) {
   return (
     <SplitDiffCellView
       side="right"
+      colors={colors}
       cell={{
         // One gutter, so a removed line keeps the old number and everything else the new one.
         lineNo: line.type === "removed" ? line.oldLineNo : line.newLineNo,
@@ -1683,7 +1725,7 @@ function SplitDiffHeader({ title, side }: { title: string; side: "left" | "right
   );
 }
 
-function SplitDiffCellView({ cell, side }: { cell: SplitDiffCell; side: "left" | "right" }) {
+function SplitDiffCellView({ cell, side, colors }: { cell: SplitDiffCell; side: "left" | "right"; colors: DiffCodeColors | null }) {
   const bg =
     cell.type === "added"
       ? "var(--diff-added-bg)"
@@ -1742,7 +1784,17 @@ function SplitDiffCellView({ cell, side }: { cell: SplitDiffCell; side: "left" |
           overflowWrap: "anywhere",
         }}
       >
-        {cell.text || "\u00a0"}
+        {colors && cell.type !== "empty"
+          ? (
+            <HighlightedText
+              text={cell.text}
+              language={colors.language}
+              prismReady
+              isDark={colors.isDark}
+              wrapLines
+            />
+          )
+          : (cell.text || "\u00a0")}
       </span>
     </div>
   );
