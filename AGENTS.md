@@ -67,6 +67,7 @@ Design decisions and traps live in `docs/agents/`, one note per area. Read every
 - **Any pi-web work**: never touch `agegr/pi-web`, even read-only, and never mention an upstream issue in any output (no number, link, title, or paraphrase) in chat, commit messages, PR titles, descriptions or comments, Kanban card text or comments, docs, or code comments. Name a failing test or a prior change by file path only. Refer to this fork's own cards as `PIWEB-NN`. Before posting any PR, commit, or comment, search the text for `#` followed by a number and remove every upstream reference the search finds; this fork's card keys have no `#`, so no search hit is safe to keep unless it names a test by path without a number. Why: the user forbids it outright, twice over, and a mention in a PR description slipped through once already.
 - **A kanban card can vanish mid-run**: another session may delete it, so re-read the card before each lane move. Why: the update then refuses with "Card not found".
 - **A lane says "merge back to main"**: in this repo that means the fork's `kanban` branch through a PR; `main` is the release line. Why: merging the kanban line into `main` drags 120 commits onto a release branch.
+- **Proof of agent-facing features**: record the real UI flow with the chat invoking the tool. Why: logs and end-state shots prove nothing.
 
 <!-- BEGIN:nextjs-agent-rules -->
 
