@@ -58,6 +58,7 @@ import { existsSync } from "node:fs";
 import { writeUnflushedSession } from "./session-file-write";
 import { isThinkingLevel } from "./thinking-levels";
 import { refusal } from "./errors";
+import { excludeToolsOption, loadDisabledTools } from "./disabled-tools";
 
 interface HostSession {
   readonly inner: AgentSessionLike;
@@ -982,12 +983,15 @@ export function createSubagentController(
         throw new Error(`Invalid subagent thinking level: ${thinking}`);
       }
       const parentModel = parent.inner.model as ReturnType<ModelRuntime["getModel"]>;
+      const disabledTools = await loadDisabledTools();
+      const childToolOptions = subagentToolOptions({ tools: activeTools, allExtensionTools, mcp: mcpEnabled });
       const { session: inner } = await createAgentSessionFromServices({
         services,
         sessionManager,
         model: (callModel ?? profileModel)?.model ?? parentModel,
         ...(thinking ? { thinkingLevel: thinking as ThinkingLevel } : {}),
-        ...subagentToolOptions({ tools: activeTools, allExtensionTools, mcp: mcpEnabled }),
+        ...childToolOptions,
+        ...excludeToolsOption(childToolOptions.excludeTools, disabledTools),
       });
       persistChildSession(sessionManager);
       skillsBinding.setActiveToolsGetter(() => inner.getActiveToolNames());
