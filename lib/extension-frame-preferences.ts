@@ -37,9 +37,18 @@ export function visibleExtensionFooter(showFooter: boolean, footer: string[] | n
 
 /**
  * Display-only gate for the status line: off, the bar gets no statuses, so
- * neither text cells nor command buttons show. Widgets and a custom footer
- * are untouched: they are the bar's other rows, not the status line.
+ * neither text cells nor command buttons show. A custom footer is untouched:
+ * it is the bar's last row, not the status line.
  */
 export function visibleExtensionStatuses<Status>(showStatuses: boolean, statuses: Status[]): Status[] {
   return showStatuses ? statuses : [];
+}
+
+/**
+ * Display-only gate for the widget triggers: they share the status line's
+ * row, so they follow the status switch. Off with the footer off, the bar
+ * has nothing left to draw and renders nothing at all.
+ */
+export function visibleExtensionWidgets<Widget>(showStatuses: boolean, widgets: Widget[]): Widget[] {
+  return showStatuses ? widgets : [];
 }

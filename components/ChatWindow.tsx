@@ -71,7 +71,7 @@ import type { StreamingStore } from "@/lib/streaming-message";
 import { streamRateKey } from "@/lib/stream-token-rate";
 import { useDragDrop } from "@/hooks/useDragDrop";
 import { useExtensionFramePreferences } from "@/hooks/useExtensionFramePreferences";
-import { visibleExtensionFooter, visibleExtensionHeader, visibleExtensionStatuses } from "@/lib/extension-frame-preferences";
+import { visibleExtensionFooter, visibleExtensionHeader, visibleExtensionStatuses, visibleExtensionWidgets } from "@/lib/extension-frame-preferences";
 import { useFoldInPlace } from "@/hooks/useFoldInPlace";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useScrollbarVisibility } from "@/hooks/useScrollbarVisibility";
@@ -458,6 +458,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   const visibleHeader = visibleExtensionHeader(extensionFrames.header, extensionHeader);
   const visibleFooter = visibleExtensionFooter(extensionFrames.footer, extensionFooter);
   const visibleStatuses = visibleExtensionStatuses(extensionFrames.statuses, extensionStatuses);
+  const visibleWidgets = visibleExtensionWidgets(extensionFrames.statuses, extensionWidgets);
   const transcriptScroll = useTranscriptScroll({
     messageCount: messages.length,
     loading,
@@ -1700,7 +1701,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
         <div style={{ flexShrink: 0, minWidth: 0, marginRight: showsMinimapRail ? CHAT_MINIMAP_WIDTH : 0 }}>
           <ExtensionStatusBar
             statuses={visibleStatuses}
-            widgets={extensionWidgets}
+            widgets={visibleWidgets}
             footer={visibleFooter}
             onFooterResize={resizeExtensionFooter}
             onCommand={handleSend}
