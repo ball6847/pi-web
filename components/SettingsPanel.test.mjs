@@ -21,6 +21,24 @@ test("closing Settings asks before discarding a model or sub-agent draft", async
   assert.match(panelSource, /<AgentsConfig embedded[^>]*onDirtyChange=\{reportAgentsDirty\}/);
 });
 
+test("General settings offers one auto-expand switch per tool call category", async () => {
+  const panelSource = await readFile(new URL("./SettingsPanel.tsx", import.meta.url), "utf8");
+  assert.match(panelSource, /TOOL_CALL_AUTO_EXPAND_CATEGORIES\.map\(\(category\) => \(/);
+  assert.match(panelSource, /setToolCallAutoExpandEnabled\(category, enabled\)/);
+  for (const key of ["settings.autoExpand.imageRead", "settings.autoExpand.write", "settings.autoExpand.edit", "settings.autoExpand.applyPatch"]) {
+    assert.ok(panelSource.includes(key), key);
+  }
+});
+
+test("the auto-expand switch state comes from a storage re-read after a save attempt", async () => {
+  const panelSource = await readFile(new URL("./SettingsPanel.tsx", import.meta.url), "utf8");
+  assert.match(
+    panelSource,
+    /setToolCallAutoExpandEnabled\(category, enabled\);\n\s*setToolCallAutoExpand\(\(current\) => \(\{ \.\.\.current, \[category\]: isToolCallAutoExpandEnabled\(category\) \}\)\);/,
+  );
+  assert.doesNotMatch(panelSource, /\[category\]: enabled/);
+});
+
 test("signing out removes the stored drafts once the server signed out", async () => {
   const panelSource = await readFile(new URL("./SettingsPanel.tsx", import.meta.url), "utf8");
   assert.match(
