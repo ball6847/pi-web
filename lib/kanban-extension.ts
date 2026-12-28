@@ -458,6 +458,7 @@ export function createKanbanExtension(options?: KanbanNoticeOptions): InlineExte
           + "An explicit work lane on a free card claims it. Never edit another session's card or claim a second card. Linked cards cannot enter Backlog. "
           + "A card owned by the session that delegated work to you is the one exception: pass its cardId (read prints its key) to comment on it or move it one lane forward; leave its title and description to its owner. "
           + "comment writes one note to a card's thread (your linked card when cardId is omitted). Any session may comment on any card; each note names its source session. Only the card's session can edit it or move it. "
+          + "Pass cwd (another project's repository top level) only for cross-project work: the target must be a project already open in pi-web (it has a session there or was added as a project), and read that board with the target cwd before writing, create only a sessionless Backlog card with no laneId, comment only with an explicit cardId, and update only title/description with an explicit cardId on an unlinked card; cross-project calls may not pass laneId, claim a card, or edit/move a linked card. "
           + "Use explicit lane IDs from read; same-lane updates do not reorder. Read-only sessions may read and search only. "
           + "Create is not idempotent: do not blindly retry it. For delegation, create a Backlog task and pass its cardId in the existing Agent prompt; this tool launches nothing.",
         parameters: KanbanToolParameters,
