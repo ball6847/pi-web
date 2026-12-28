@@ -33,6 +33,12 @@ import {
   isThinkingExpandedByDefault,
   setThinkingExpandedByDefault,
 } from "@/lib/thinking-expansion-preference";
+import {
+  TOOL_CALL_AUTO_EXPAND_CATEGORIES,
+  isToolCallAutoExpandEnabled,
+  setToolCallAutoExpandEnabled,
+  type ToolCallAutoExpandCategory,
+} from "@/lib/tool-call-auto-expand-preference";
 import { ModelsConfig } from "./ModelsConfig";
 import { setupPushSubscription } from "@/lib/push-client";
 import { setNotificationPreference, useNotificationPreferences } from "@/hooks/useNotificationPreferences";
@@ -81,6 +87,12 @@ const NOTIFICATION_KIND_SWITCHES = [
   ["turnComplete", "settings.notifyTurnComplete"],
   ["needsInput", "settings.notifyNeedsInput"],
 ] as const;
+const TOOL_CALL_AUTO_EXPAND_LABEL_KEYS = {
+  imageRead: "settings.autoExpand.imageRead",
+  write: "settings.autoExpand.write",
+  edit: "settings.autoExpand.edit",
+  applyPatch: "settings.autoExpand.applyPatch",
+} as const satisfies Record<ToolCallAutoExpandCategory, string>;
 
 function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, onQuoteSelectionChange }: Pick<Props, "sessionId" | "onSessionReloaded" | "quoteSelectionEnabled" | "onQuoteSelectionChange">) {
   const { locale, setLocale, supportedLocales, t } = useI18n();
@@ -94,6 +106,12 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
   const [builtinToolsSaving, setBuiltinToolsSaving] = useState(false);
   const [builtinToolsError, setBuiltinToolsError] = useState<string | null>(null);
   const [thinkingExpanded, setThinkingExpanded] = useState(false);
+  const [toolCallAutoExpand, setToolCallAutoExpand] = useState<Record<ToolCallAutoExpandCategory, boolean>>({
+    imageRead: false,
+    write: false,
+    edit: false,
+    applyPatch: false,
+  });
   const [notices, setNotices] = useState<NoticeSettings | null>(null);
   const [noticeSaving, setNoticeSaving] = useState<NoticeSettingKey | null>(null);
   const [noticesError, setNoticesError] = useState<string | null>(null);
@@ -109,6 +127,12 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
 
   useEffect(() => {
     setThinkingExpanded(isThinkingExpandedByDefault());
+    setToolCallAutoExpand({
+      imageRead: isToolCallAutoExpandEnabled("imageRead"),
+      write: isToolCallAutoExpandEnabled("write"),
+      edit: isToolCallAutoExpandEnabled("edit"),
+      applyPatch: isToolCallAutoExpandEnabled("applyPatch"),
+    });
     void fetch("/api/web-auth")
       .then((response) => response.ok ? response.json() : null)
       .then((data: { enabled?: boolean } | null) => setWebAuthEnabled(data?.enabled === true))
@@ -395,6 +419,22 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
               }}
             />
           </div>
+          <div className="settings-chat-option">
+            <span>{t("settings.autoExpandToolCalls")}</span>
+          </div>
+          {TOOL_CALL_AUTO_EXPAND_CATEGORIES.map((category) => (
+            <div key={category} className="settings-chat-option settings-chat-switch-option is-nested">
+              <span>{t(TOOL_CALL_AUTO_EXPAND_LABEL_KEYS[category])}</span>
+              <ConfigSwitch
+                checked={toolCallAutoExpand[category]}
+                label={t(TOOL_CALL_AUTO_EXPAND_LABEL_KEYS[category])}
+                onChange={(enabled) => {
+                  setToolCallAutoExpandEnabled(category, enabled);
+                  setToolCallAutoExpand((current) => ({ ...current, [category]: isToolCallAutoExpandEnabled(category) }));
+                }}
+              />
+            </div>
+          ))}
           <div className="settings-chat-option settings-chat-switch-option">
             <span>{t("settings.quoteSelection")}</span>
             <ConfigSwitch
