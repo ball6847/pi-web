@@ -2,6 +2,7 @@
 
 import type { MessageKey } from "@/lib/i18n/types";
 import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo, useSyncExternalStore, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import dynamic from "next/dynamic";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
@@ -66,6 +67,7 @@ import { useFontPreferences } from "@/hooks/useFontPreferences";
 import { useI18n } from "@/hooks/useI18n";
 import { useBackToClose } from "@/hooks/useBackToClose";
 import { useIsMobile, useIsNarrowMobile } from "@/hooks/useIsMobile";
+import { useSessionSwipe } from "@/hooks/useSessionSwipe";
 import { useViewportHeight } from "@/hooks/useViewportHeight";
 import { useResizablePanel } from "@/hooks/useResizablePanel";
 import { useAudio } from "@/hooks/useAudio";
@@ -359,7 +361,11 @@ export function AppShell() {
   const [projectTrustDialogOpen, setProjectTrustDialogOpen] = useState(false);
   const [projectTrustBusy, setProjectTrustBusy] = useState(false);
   const [projectTrustError, setProjectTrustError] = useState<ProjectTrustFailure | null>(null);
-  const [sidebarOpen, setSidebarOpen] = useState(() => !initialNavigation.sidebarCollapsed);
+  // Right from the first render, which is the browser's own (the page waits for
+  // its language, app/page.tsx), so the width is known: a phone's drawer starts
+  // closed. An effect that closed it would come late: what a mount effect sets
+  // has React's idle priority here, and the chat can show first.
+  const [sidebarOpen, setSidebarOpen] = useState(() => sidebarOpenAtBreakpoint(isMobile, !initialNavigation.sidebarCollapsed));
   // Kanban board: the main-area view the center content switches to, the
   // chat's top strip, and the fresh composer's choice. A board is a screen the
   // user parks in (`?board=<projectDir>`, read back by getInitialNavigation),
@@ -395,7 +401,6 @@ export function AppShell() {
   const [mobileToolbarMoreOpen, setMobileToolbarMoreOpen] = useState(false);
   const [mobileMinimapOpen, setMobileMinimapOpen] = useState(false);
   const moreControlsLabel = mobileToolbarMoreOpen ? translate("chat.close") : translate("chat.moreControls");
-  const [mobileSidebarReady, setMobileSidebarReady] = useState(false);
   const sidebarWidthRef = useRef(SIDEBAR_DEFAULT_WIDTH);
   const rightPanelWidthRef = useRef(RIGHT_PANEL_FALLBACK_WIDTH);
   const getResponsiveRightPanelWidth = useCallback(
@@ -449,15 +454,12 @@ export function AppShell() {
   });
   const reclampSidebarWidth = sidebarResizer.reclampWidth;
   const reclampRightPanelWidth = rightPanelResizer.reclampWidth;
-  // On mobile the sidebar is an overlay drawer; hide it by default so the chat
-  // is visible on load. Runs once the breakpoint resolves after hydration.
-  // Mobile drawer actions must not change the remembered desktop preference.
+  // Crossing the breakpoint: on mobile the sidebar is an overlay drawer, closed
+  // so the chat is visible; a desktop gets its own choice back. Mobile drawer
+  // actions must not change that remembered desktop preference.
   useEffect(() => {
     setSidebarOpen(sidebarOpenAtBreakpoint(isMobile, desktopSidebarOpenRef.current));
   }, [isMobile]);
-  useEffect(() => {
-    setMobileSidebarReady(true);
-  }, []);
   // A closing sidebar keeps drawing until its slide is over (200 ms on a desktop,
   // 250 ms on a phone), then CSS stops rendering its contents — the tree, the file
   // explorer and the toolbar leave style, layout and paint until it is opened
@@ -867,7 +869,11 @@ export function AppShell() {
     setPanelTabOrder((order) => order.every((id) => open.has(id)) ? order : order.filter((id) => open.has(id)));
   }, [panelStripIds]);
 
-  useEffect(() => {
+  // Before the first paint: a plain effect's update has React's idle priority
+  // on load, and the panel came after the chat. Not the states' own start: the
+  // sidebar's width is restored first, with the panel closed, or it would be cut
+  // to what a panel of the default width leaves, and saved so.
+  useLayoutEffect(() => {
     try {
       const saved = restoreTerminalTabs(window.sessionStorage.getItem(TERMINAL_TABS_KEY));
       setTerminalTabs(saved.tabs);
@@ -1819,14 +1825,32 @@ export function AppShell() {
     setRefreshKey((key) => key + 1);
   }, [openSideChatTab, translate]);
 
-  // The switcher's New side chat, on the main agent's row, whichever family member the main chat shows.
-  const handleNewSideChat = useCallback(async (rootSessionId: string) => {
-    const result = await createSideChat(rootSessionId, translate);
+  // The switcher's New side chat, on the main agent's row, whichever family member the main chat
+  // shows, and with a prompt and a name the file preview's Ask in side chat.
+  const handleNewSideChat = useCallback(async (sourceSessionId: string, prompt: string | null = null, name?: string) => {
+    const result = await createSideChat(sourceSessionId, translate, name);
     if ("error" in result) return result.error;
     if (isMobile) setActiveTopPanel(null);
-    handleSideSession(result.session, null);
+    handleSideSession(result.session, prompt);
     return null;
   }, [handleSideSession, isMobile, translate]);
+
+  // Text selected in a file's Markdown preview goes to the chat on screen, not to the session
+  // whose link opened the file: its composer takes the quote, and a side chat forks from it.
+  const quoteSourceSessionId = isHiddenRelation(selectedSession?.relation) ? undefined : selectedSession?.id;
+  const fileQuoteActions = useMemo(() => quoteSelectionEnabled ? {
+    chatInputRef,
+    revealComposer: () => {
+      // Now, not after this event: the composer takes no focus while the panel covers it.
+      flushSync(() => {
+        setRightPanelExpanded(false);
+        if (isMobile) { setRightPanelOpen(false); setSidebarOpen(false); }
+      });
+    },
+    startSideChat: quoteSourceSessionId
+      ? (prompt: string, quote: string) => handleNewSideChat(quoteSourceSessionId, prompt, quote)
+      : undefined,
+  } : undefined, [handleNewSideChat, isMobile, quoteSelectionEnabled, quoteSourceSessionId]);
 
   // A side chat's first prompt names it: read the name when a run in an open tab starts or ends.
   const runningSideTabs = agentTabs.filter((tab) => tab.side && runningSessionIds.has(tab.sessionId)).map((tab) => tab.sessionId).join();
@@ -2353,6 +2377,13 @@ export function AppShell() {
       } : null}
     />
   ) : null;
+  const sessionSwipe = useSessionSwipe(
+    isMobile && !sidebarOpen && !rightPanelOpen && !activeTopPanel && !mobileToolbarMoreOpen && !mobileMinimapOpen && !settingsSection,
+    () => {
+      sidebarControlRef.current?.showSessions();
+      setSidebarOpen(true);
+    },
+  );
   const projectTrustCwd = selectedSession?.cwd ?? effectiveNewSessionCwd;
   const hasRecentProjects = useMemo(
     () => sessionCatalog.some((session) => Boolean(session.projectRoot ?? session.cwd)),
@@ -2795,7 +2826,7 @@ export function AppShell() {
               data-mobile-toolbar-action={mobile ? "name" : undefined}
             >
               {autoNameStatus.kind === "naming" ? (
-                <svg className="animate-spin" width={mobile ? 16 : 13} height={mobile ? 16 : 13} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <svg className="animate-spin motion-reduce:animate-none" width={mobile ? 16 : 13} height={mobile ? 16 : 13} viewBox="0 0 24 24" fill="none" aria-hidden="true">
                   <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="2" opacity="0.25" />
                   <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
                 </svg>
@@ -3341,7 +3372,7 @@ export function AppShell() {
     }}>
       {/* Mobile overlay backdrop */}
       <div
-        className={`sidebar-overlay-backdrop${mobileSidebarReady ? "" : " sidebar-mobile-pending"}`}
+        className="sidebar-overlay-backdrop"
         onClick={closeSidebar}
         style={{
           position: "fixed",
@@ -3359,7 +3390,7 @@ export function AppShell() {
         ref={sidebarResizer.panelRef}
         id="session-sidebar"
         inert={rightPanelFullWidth}
-        className={`sidebar-container${sidebarOpen ? " sidebar-open" : " sidebar-closed"}${sidebarSettled && !sidebarOpen ? " sidebar-settled" : ""}${mobileSidebarReady ? "" : " sidebar-mobile-pending"}${sidebarResizer.isResizing ? " sidebar-resizing" : ""}`}
+        className={`sidebar-container${sidebarOpen ? " sidebar-open" : " sidebar-closed"}${sidebarSettled && !sidebarOpen ? " sidebar-settled" : ""}${sidebarResizer.isResizing ? " sidebar-resizing" : ""}`}
         style={{
           "--sidebar-width": `${sidebarResizer.width}px`,
           background: "var(--bg-panel)",
@@ -3799,7 +3830,7 @@ export function AppShell() {
         </div>
 
         {/* Chat content */}
-        <div style={{ flex: 1, overflow: "hidden", position: "relative" }}>
+        <div {...sessionSwipe} style={{ flex: 1, overflow: "hidden", position: "relative" }}>
           {showChat ? (
             <>
             <div style={{ position: "absolute", inset: 0, display: centerView === "board" ? "none" : "block" }}>
@@ -4045,6 +4076,7 @@ export function AppShell() {
                   )}
                   onMentionLines={activeAndOpen ? handleFileLineMention : undefined}
                   onAtMention={handleAtMention}
+                  quoteActions={activeAndOpen ? fileQuoteActions : undefined}
                   onOpenFile={(filePath, target) => handleOpenFile(
                     filePath,
                     getFileName(filePath),

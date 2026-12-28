@@ -12,6 +12,7 @@ import { chromium } from "playwright";
 import {
   checkElementPick,
   checkFilePanel,
+  checkMarkdownContents,
   checkLargeHtmlStorage,
   elementPickFixture,
   elementPickOtherFixture,
@@ -22,7 +23,7 @@ import {
 import { cardModuleSource, checkExtensionDialogSizing, checkExtensionDialogs, extensionSource } from "./extension-dialog.mjs";
 import { checkChatAppearance } from "./chat-appearance.mjs";
 import { checkChatBidi } from "./chat-bidi.mjs";
-import { checkComposerFastTyping, checkComposerFocus } from "./composer-focus.mjs";
+import { checkComposerFastTyping, checkComposerFocus, checkComposerPageKeys } from "./composer-focus.mjs";
 import { checkCodeBackground } from "./code-background.mjs";
 import { checkFoldsFromAnywhere } from "./fold-in-place.mjs";
 import { checkMinimapPreviewOpensAtReadingTurn } from "./minimap-preview.mjs";
@@ -33,15 +34,19 @@ import { checkModelOrder } from "./model-order.mjs";
 import { checkModelContext } from "./model-context.mjs";
 import { checkProviderKey } from "./provider-key.mjs";
 import { checkModelSelector } from "./model-selector.mjs";
-import { checkFilesPlacement, checkPanelSizes, showSidebarSessions } from "./sidebar.mjs";
+import { checkFilesPlacement, checkPanelSizes, checkRowButtonFocus, checkSavedLayout, showSidebarSessions } from "./sidebar.mjs";
 import { checkSessionListViews } from "./session-list-views.mjs";
 import { checkSessionNavigation } from "./session-navigation.mjs";
+import { checkSessionSwipe } from "./session-swipe.mjs";
 import { checkProjectNavigation, createProjectNavigationFixtures } from "./project-navigation.mjs";
 import { checkDirectoryPicker, createDirectoryPickerFixtures } from "./directory-picker.mjs";
 import { checkKanbanCardMenuOnPhone } from "./kanban-menu.mjs";
 import { checkMissingCwdFork, createMissingCwdForkFixtures } from "./missing-cwd-fork.mjs";
 import { checkMissingCwdNewSession, createMissingCwdNewSessionFixtures } from "./missing-cwd-new-session.mjs";
 import { checkThemes } from "./themes.mjs";
+import { checkBackButton } from "./back-button.mjs";
+import { checkPublishedPreviewId } from "./proxy-bypass.mjs";
+import { checkQuoteFilePreview, checkQuoteSelection } from "./quote-selection.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const mode = process.env.E2E_SERVER_MODE || "dev";
@@ -235,7 +240,9 @@ try {
   const port = probe.address().port;
   await new Promise((resolve, reject) => probe.close((error) => error ? reject(error) : resolve()));
   const base = `http://127.0.0.1:${port}`;
-  server = spawn(process.execPath, [join(root, "node_modules/next/dist/bin/next"), mode, "-H", "127.0.0.1", "-p", String(port)], {
+  // Production goes through the entry every start uses.
+  const entry = mode === "start" ? "bin/next-server.js" : "node_modules/next/dist/bin/next";
+  server = spawn(process.execPath, [join(root, entry), mode, "-H", "127.0.0.1", "-p", String(port)], {
     cwd: root,
     env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, PI_WEB_PASSWORD: "", NEXT_TELEMETRY_DISABLED: "1" },
     stdio: ["ignore", "pipe", "pipe"],
@@ -280,6 +287,7 @@ try {
     assert.ok(Date.now() < deadline, "Server readiness timed out; see server.log");
     await delay(250);
   }
+  if (mode === "start") await checkPublishedPreviewId({ root, port });
 
   const detail = await api(`/api/sessions/${LONG}?deferThinking=1&deferMedia=1`);
   assert.deepEqual(detail.context.entryIds, ids(4950, 5000));
@@ -845,6 +853,7 @@ try {
     await checkExtensionDialogSizing(page, viewport.width);
     await checkComposerFocus(page, { base, sessionId: RICH });
     await checkComposerFastTyping(page, { base, sessionId: RICH });
+    await checkComposerPageKeys(page, { base, sessionId: LONG });
     if (viewport.width > 600) {
       await page.goto(`${base}/?session=${RICH}`, { waitUntil: "domcontentloaded" });
       await page.locator(".markdown-code-block pre").waitFor();
@@ -901,13 +910,26 @@ try {
     deleteSession,
   });
   await checkProjectNavigation({ browser, base, artifacts, fixture: projectNavigation, otherSessionId: BRANCH, api, post });
+  await checkSessionSwipe({ browser, base, session: BRANCH });
   await checkDirectoryPicker({ browser, base, fixture: directoryPicker });
   // The card menu on a phone: the soft keyboard's resize must not close it.
   await checkKanbanCardMenuOnPhone({ browser, base, project, sessionId: BRANCH, post, artifacts });
   await checkMissingCwdFork({ browser, base, artifacts, fixture: missingCwdFork, api, deleteSession });
   await checkMissingCwdNewSession({ browser, base, artifacts, fixture: missingCwdNewSession, api });
   await checkPanelSizes({ browser, base, project });
+  await checkRowButtonFocus({ browser, base, session: BRANCH });
+  await checkSavedLayout({ browser, base, project, session: { id: BRANCH, text: "Active branch answer" } });
   await checkThemes({ browser, base, artifacts });
+  await checkQuoteSelection({ browser, base, session: { id: BRANCH, text: "Active branch answer" } });
+  await checkQuoteFilePreview({ browser, base, project, sessionId: BRANCH });
+  await checkMarkdownContents({ browser, base, project, sessionId: BRANCH, artifacts });
+  await checkBackButton({
+    browser,
+    base,
+    artifacts,
+    a: { id: BRANCH, entry: "new" },
+    b: { id: CODE_BACKGROUND, entry: "answer" },
+  });
 } catch (error) {
   console.error(error);
   process.exitCode = 1;

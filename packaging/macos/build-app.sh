@@ -13,7 +13,8 @@
 #                 shared by both apps: bump it for each Node.js security release)
 # NODE_DIR        use an installed official Node.js instead (e.g. /usr/local)
 #
-# Needs node and npm on PATH (any platform's: they only install and check).
+# Needs node and npm on PATH (any platform's: they only install and check), and
+# this checkout's node_modules (npm ci).
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -104,6 +105,7 @@ rm -rf "$payload/node/lib/node_modules/npm/docs" "$payload/node/lib/node_modules
 after="$(du -sk "$payload" | cut -f1)"
 echo "    $((before / 1024)) MB -> $((after / 1024)) MB"
 
+"$here/../phone-access/bundle.sh" macos "$arch" "$work" "$payload"
 cp "$here/../exit-with-app.cjs" "$payload/"
 echo "$version-$(date -u +%Y%m%d%H%M%S)" > "$payload/payload-id"
 
@@ -189,3 +191,5 @@ codesign --verify --strict "$work/unzipped/Pi Web.app"
 rm -rf "$work"
 echo "    app $(du -sh "$app" | cut -f1), zip $(du -sh "$zip" | cut -f1)"
 echo "    $zip"
+# What installed apps read to find this one.
+node "$here/../update-feed.mjs" "$zip" "$version"

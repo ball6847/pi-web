@@ -40,7 +40,7 @@ import { parseSkillExpansion, skillExpansionToCommand } from "@/lib/slash-displa
 import type { SubagentToolDetails } from "@/lib/subagent-extension";
 import { CODEMODE_TOOL_NAME, codemodeCalls, codemodeScript, codemodeScriptPreview, stripCodemodeHeader } from "@/lib/codemode-view";
 import { CodemodeCallList } from "./CodemodeToolView";
-import { PluginToolCard } from "./PluginToolCard";
+import { NestedToolCards, PluginToolCard } from "./PluginToolCard";
 import { useWebCardForCall } from "./web-card-context";
 import type { WebCardTool } from "@/lib/web-card-shell";
 import { toolFieldsOfInput, toolInputPreview, type ToolField } from "@/lib/tool-fields";
@@ -298,6 +298,9 @@ const MESSAGE_ACTION_STYLE: React.CSSProperties = {
   cursor: "pointer",
   fontSize: 11, fontWeight: 400,
   whiteSpace: "nowrap",
+  // A selection that runs past the message leaves the label out (#2334).
+  userSelect: "none",
+  WebkitUserSelect: "none",
 };
 
 /** A message's Copy action, the same on user, assistant and extension messages. */
@@ -572,6 +575,7 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forkEntryI
               opacity: (hovered || forking || canCancelEdit) ? 1 : 0,
               pointerEvents: (hovered || forking || canCancelEdit) ? "auto" : "none",
               transition: "opacity 0.12s",
+              userSelect: "none", WebkitUserSelect: "none",
             }}>
               {canEdit && !canCancelEdit && (
                 <button
@@ -1205,6 +1209,12 @@ function ToolCallBlock({ block, result, notRun, duration, startedAt, clock, onOp
   const webCard = useWebCardForCall(block.toolName, block.toolCallId);
   const [webCardFailed, setWebCardFailed] = useState(false);
   const onWebCardFailed = useCallback(() => setWebCardFailed(true), []);
+  // A call that asks again after its card failed: the extension's panel takes that one too.
+  const fallBackWebCard = webCard?.fallBack;
+  const cardlessRequestId = webCardFailed ? webCard?.requestId : null;
+  useEffect(() => {
+    if (cardlessRequestId) fallBackWebCard?.(cardlessRequestId);
+  }, [cardlessRequestId, fallBackWebCard]);
   const webCardStatus: WebCardTool["status"] = result ? (result.isError ? "error" : "done") : notRun ? "error" : "running";
   const webCardTool = useMemo<WebCardTool>(() => ({
     toolCallId: block.toolCallId,
@@ -1379,6 +1389,8 @@ function ToolCallBlock({ block, result, notRun, duration, startedAt, clock, onOp
           </button>
         )}
       </div>
+
+      <NestedToolCards parentCallId={block.toolCallId} divider={divider} />
 
       {/* ── A web plugin's card: shown expanded, and always while it waits on an answer ── */}
       {showWebCard && (expanded || webCard.requestId !== null) && (

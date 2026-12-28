@@ -219,6 +219,39 @@
   opacity: 0.5;
 }
 
+/* The chevron lies over the row's start, so the row's highlight covers both. */
+.models-sidebar-provider {
+  position: relative;
+}
+
+.models-sidebar-provider-toggle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.models-sidebar-provider-toggle:hover .session-tree-chevron {
+  color: var(--text);
+}
+
+.models-sidebar-provider-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.models-sidebar-provider-item,
 .models-sidebar-indented-item {
   padding-left: 26px;
 }
@@ -1761,7 +1794,8 @@
 
 /* The page scrolls across the dialog's full width, so its scrollbar sits at the
    dialog's edge; only the content keeps a readable column, centered so a wide
-   dialog leaves its spare width on both sides. */
+   dialog leaves its spare width on both sides. This is the page's one width:
+   text and controls fill it, so their edges line up. */
 .settings-general {
   width: 100%;
   height: 100%;
@@ -1770,7 +1804,7 @@
 }
 
 .settings-general > * {
-  max-width: 600px;
+  max-width: 480px;
   margin-inline: auto;
 }
 
@@ -1808,8 +1842,8 @@
   grid-template-columns: repeat(15, minmax(0, 1fr));
   grid-auto-rows: 40px;
   gap: 10px;
-  max-width: 428px;
-  padding: 4px;
+  /* Room for the selected ring; none at the sides, where the tiles line up with the page. */
+  padding: 4px 0;
 }
 
 .settings-theme-option {
@@ -1864,6 +1898,7 @@
 
 /* "High contrast light" outgrows a third of the row on a phone: let the wide names take two lines. */
 .settings-theme-option[data-wide] .settings-theme-name {
+  padding: 0 2px;
   font-size: 11px;
   line-height: 1.2;
   text-align: center;
@@ -1981,7 +2016,6 @@
   flex-direction: column;
   gap: 12px;
   width: 100%;
-  max-width: 420px;
 }
 
 .settings-chat-option {
@@ -2075,7 +2109,6 @@
 
 .settings-builtin-tools {
   flex-wrap: wrap;
-  max-width: 420px;
   font-family: var(--font-mono);
 }
 
@@ -2097,7 +2130,6 @@
   flex-direction: column;
   gap: 3px;
   width: 100%;
-  max-width: 420px;
 }
 
 .settings-language-option {
@@ -2162,7 +2194,6 @@
   justify-content: space-between;
   gap: 16px;
   width: 100%;
-  max-width: 420px;
   min-height: 44px;
   padding: 8px 10px;
   border-radius: 5px;
@@ -2293,6 +2324,14 @@
     font-size: 14px;
   }
 
+  .config-split-view[data-pane] .models-sidebar-provider-toggle {
+    width: 40px;
+  }
+
+  .config-split-view[data-pane] :is(.models-sidebar-provider-item, .models-sidebar-indented-item) {
+    padding-left: 40px;
+  }
+
   .config-split-view[data-pane] .models-sidebar-sort-button {
     width: 40px;
     height: 44px;
@@ -2325,6 +2364,13 @@
 @keyframes saved-check-draw {
   from { stroke-dashoffset: 18; opacity: 0; }
   to   { stroke-dashoffset: 0;  opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .config-button-primary.is-success,
+  .config-button-success-icon {
+    animation: none;
+  }
 }
 
 /* Settings › MCP (components/McpConfig.tsx). Rows keep the shared 30px
@@ -2549,6 +2595,18 @@
   width: auto;
   max-width: 100%;
   font-family: inherit;
+}
+
+/*
+ * A secret's dots on a text box. type="password" would do the same, but password managers take
+ * one in Settings for a login form. A browser without the property shows the value.
+ */
+.config-secret-input {
+  -webkit-text-security: disc;
+}
+
+.config-secret-input::placeholder {
+  -webkit-text-security: none;
 }
 
 /* The add pane (components/McpAddServer.tsx). Notes, fields and the failure
