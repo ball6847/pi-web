@@ -461,6 +461,14 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
               onChange={(enabled) => setExtensionFramePreference("footer", enabled)}
             />
           </div>
+          <div className="settings-chat-option settings-chat-switch-option">
+            <span>{t("settings.showExtensionStatuses")}</span>
+            <ConfigSwitch
+              checked={extensionFrames.statuses}
+              label={t("settings.showExtensionStatuses")}
+              onChange={(enabled) => setExtensionFramePreference("statuses", enabled)}
+            />
+          </div>
           <div className="settings-chat-option settings-chat-switch-option" role="radiogroup" aria-label={t("settings.enterSendMode")}>
             <span>{t("settings.enterSendMode")}</span>
             <div className="settings-send-mode-options">

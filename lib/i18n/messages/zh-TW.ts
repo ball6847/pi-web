@@ -66,6 +66,7 @@ export const zhTWLocale: LocalePlugin = {
     "settings.quoteSelection": "選取文字時顯示操作浮窗",
     "settings.showExtensionHeader": "顯示擴充功能頁首",
     "settings.showExtensionFooter": "顯示擴充功能頁尾",
+    "settings.showExtensionStatuses": "顯示擴充功能狀態",
     "settings.sidebar": "側邊欄",
     "settings.filesPlacement": "檔案瀏覽器",
     "settings.filesPlacementBelow": "工作階段下方",

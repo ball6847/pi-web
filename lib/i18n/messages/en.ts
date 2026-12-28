@@ -66,6 +66,7 @@ export const enMessages = {
   "settings.quoteSelection": "Show actions for selected text",
   "settings.showExtensionHeader": "Show extension header",
   "settings.showExtensionFooter": "Show extension footer",
+  "settings.showExtensionStatuses": "Show extension statuses",
   "settings.sidebar": "Sidebar",
   "settings.filesPlacement": "File browser",
   "settings.filesPlacementBelow": "Below sessions",

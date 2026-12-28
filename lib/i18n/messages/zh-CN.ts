@@ -66,6 +66,7 @@ export const zhCNLocale: LocalePlugin = {
     "settings.quoteSelection": "选中文字时显示操作浮窗",
     "settings.showExtensionHeader": "显示扩展页眉",
     "settings.showExtensionFooter": "显示扩展页脚",
+    "settings.showExtensionStatuses": "显示扩展状态",
     "settings.sidebar": "侧边栏",
     "settings.filesPlacement": "文件浏览器",
     "settings.filesPlacementBelow": "会话下方",

@@ -1,18 +1,20 @@
 /**
- * Whether this browser shows an extension's custom header and footer in the
- * chat. Kept per browser, like the notification switches: the extension keeps
- * rendering both, this browser only hides their display. Both are on until
- * turned off, so current behavior is unchanged.
+ * Whether this browser shows an extension's custom header, custom footer,
+ * and status line in the chat. Kept per browser, like the notification
+ * switches: the extension keeps rendering all three, this browser only hides
+ * their display. All are on until turned off, so current behavior is unchanged.
  */
 
 export interface ExtensionFramePreferences {
   header: boolean;
   footer: boolean;
+  statuses: boolean;
 }
 
 export const EXTENSION_FRAME_PREFERENCE_KEYS = {
   header: "pi-web:show-extension-header",
   footer: "pi-web:show-extension-footer",
+  statuses: "pi-web:show-extension-statuses",
 } as const satisfies Record<keyof ExtensionFramePreferences, string>;
 
 /**
@@ -31,4 +33,13 @@ export function visibleExtensionHeader(showHeader: boolean, header: string[] | n
  */
 export function visibleExtensionFooter(showFooter: boolean, footer: string[] | null): string[] | null {
   return showFooter ? footer : null;
+}
+
+/**
+ * Display-only gate for the status line: off, the bar gets no statuses, so
+ * neither text cells nor command buttons show. Widgets and a custom footer
+ * are untouched: they are the bar's other rows, not the status line.
+ */
+export function visibleExtensionStatuses<Status>(showStatuses: boolean, statuses: Status[]): Status[] {
+  return showStatuses ? statuses : [];
 }

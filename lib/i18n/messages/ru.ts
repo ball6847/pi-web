@@ -66,6 +66,7 @@ export const ruLocale: LocalePlugin = {
     "settings.quoteSelection": "Показывать действия для выделенного текста",
     "settings.showExtensionHeader": "Показывать шапку расширения",
     "settings.showExtensionFooter": "Показывать подвал расширения",
+    "settings.showExtensionStatuses": "Показывать статусы расширения",
     "settings.sidebar": "Боковая панель",
     "settings.filesPlacement": "Файловый браузер",
     "settings.filesPlacementBelow": "Под списком сеансов",

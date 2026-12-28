@@ -71,7 +71,7 @@ import type { StreamingStore } from "@/lib/streaming-message";
 import { streamRateKey } from "@/lib/stream-token-rate";
 import { useDragDrop } from "@/hooks/useDragDrop";
 import { useExtensionFramePreferences } from "@/hooks/useExtensionFramePreferences";
-import { visibleExtensionFooter, visibleExtensionHeader } from "@/lib/extension-frame-preferences";
+import { visibleExtensionFooter, visibleExtensionHeader, visibleExtensionStatuses } from "@/lib/extension-frame-preferences";
 import { useFoldInPlace } from "@/hooks/useFoldInPlace";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useScrollbarVisibility } from "@/hooks/useScrollbarVisibility";
@@ -457,6 +457,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   const extensionFrames = useExtensionFramePreferences();
   const visibleHeader = visibleExtensionHeader(extensionFrames.header, extensionHeader);
   const visibleFooter = visibleExtensionFooter(extensionFrames.footer, extensionFooter);
+  const visibleStatuses = visibleExtensionStatuses(extensionFrames.statuses, extensionStatuses);
   const transcriptScroll = useTranscriptScroll({
     messageCount: messages.length,
     loading,
@@ -1698,7 +1699,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
         {/* The status shelf ends at the minimap's rail, as the composer does. */}
         <div style={{ flexShrink: 0, minWidth: 0, marginRight: showsMinimapRail ? CHAT_MINIMAP_WIDTH : 0 }}>
           <ExtensionStatusBar
-            statuses={extensionStatuses}
+            statuses={visibleStatuses}
             widgets={extensionWidgets}
             footer={visibleFooter}
             onFooterResize={resizeExtensionFooter}

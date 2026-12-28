@@ -16,6 +16,7 @@ const notificationPreferencesScript = compile("../lib/notification-preferences.t
 const KEYS = {
   header: "pi-web:show-extension-header",
   footer: "pi-web:show-extension-footer",
+  statuses: "pi-web:show-extension-statuses",
 };
 
 // A fresh module per fixture: each store caches its switch at module level.
@@ -62,11 +63,11 @@ function fixture({ initial = {}, server = false } = {}) {
 
 const plain = (value) => ({ ...value });
 
-test("both frames show for a browser that never chose", () => {
+test("all three show for a browser that never chose", () => {
   const store = fixture();
-  assert.deepEqual(plain(store.useExtensionFramePreferences()), { header: true, footer: true });
+  assert.deepEqual(plain(store.useExtensionFramePreferences()), { header: true, footer: true, statuses: true });
   assert.deepEqual(plain(fixture({ server: true, initial: { [KEYS.header]: "false" } }).useExtensionFramePreferences()), {
-    header: true, footer: true,
+    header: true, footer: true, statuses: true,
   });
 });
 
@@ -74,18 +75,23 @@ test("each switch hides only its own frame and restores independently", () => {
   const store = fixture();
   store.setExtensionFramePreference("header", false);
   assert.equal(store.stored.get(KEYS.header), "false");
-  assert.deepEqual(plain(store.useExtensionFramePreferences()), { header: false, footer: true });
+  assert.deepEqual(plain(store.useExtensionFramePreferences()), { header: false, footer: true, statuses: true });
 
   store.setExtensionFramePreference("footer", false);
   assert.equal(store.stored.get(KEYS.footer), "false");
-  assert.deepEqual(plain(store.useExtensionFramePreferences()), { header: false, footer: false });
+  assert.deepEqual(plain(store.useExtensionFramePreferences()), { header: false, footer: false, statuses: true });
+
+  store.setExtensionFramePreference("statuses", false);
+  assert.equal(store.stored.get(KEYS.statuses), "false");
+  assert.deepEqual(plain(store.useExtensionFramePreferences()), { header: false, footer: false, statuses: false });
 
   store.setExtensionFramePreference("header", true);
   assert.equal(store.stored.get(KEYS.header), "true");
-  assert.deepEqual(plain(store.useExtensionFramePreferences()), { header: true, footer: false });
+  assert.deepEqual(plain(store.useExtensionFramePreferences()), { header: true, footer: false, statuses: false });
 
   store.setExtensionFramePreference("footer", true);
-  assert.deepEqual(plain(store.useExtensionFramePreferences()), { header: true, footer: true });
+  store.setExtensionFramePreference("statuses", true);
+  assert.deepEqual(plain(store.useExtensionFramePreferences()), { header: true, footer: true, statuses: true });
 });
 
 test("another tab's switch is followed", () => {
@@ -95,9 +101,10 @@ test("another tab's switch is followed", () => {
   for (const listener of store.listeners) listener({ key: KEYS.footer });
   assert.equal(store.useExtensionFramePreferences().footer, false);
   assert.equal(store.useExtensionFramePreferences().header, true);
+  assert.equal(store.useExtensionFramePreferences().statuses, true);
 });
 
 test("outside a render the stored switches are read, not the server's all-on snapshot", () => {
-  const store = fixture({ initial: { [KEYS.header]: "false" } });
-  assert.deepEqual(plain(store.getExtensionFramePreferences()), { header: false, footer: true });
+  const store = fixture({ initial: { [KEYS.header]: "false", [KEYS.statuses]: "false" } });
+  assert.deepEqual(plain(store.getExtensionFramePreferences()), { header: false, footer: true, statuses: false });
 });

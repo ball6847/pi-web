@@ -66,6 +66,7 @@ export const koLocale: LocalePlugin = {
     "settings.quoteSelection": "선택한 텍스트에 빠른 작업 표시",
     "settings.showExtensionHeader": "확장 헤더 표시",
     "settings.showExtensionFooter": "확장 푸터 표시",
+    "settings.showExtensionStatuses": "확장 상태 표시",
     "settings.sidebar": "사이드바",
     "settings.filesPlacement": "파일 탐색기",
     "settings.filesPlacementBelow": "세션 목록 아래",
