@@ -14,11 +14,11 @@ import { kanbanCardKey, type KanbanActivity, type KanbanActivityKind, type Kanba
 
 /** Agent requests are deliberately separate from the browser's link-stealing actions. */
 export type KanbanToolRequest =
-  | { action: "read"; cardId?: string }
-  | { action: "search"; query?: string; laneId?: string; limit?: number }
-  | { action: "create"; title: string; description?: string; laneId?: string }
-  | { action: "update"; cardId?: string; title?: string; description?: string; laneId?: string }
-  | { action: "comment"; cardId?: string; body: string };
+  | { action: "read"; cwd?: string; cardId?: string }
+  | { action: "search"; cwd?: string; query?: string; laneId?: string; limit?: number }
+  | { action: "create"; cwd?: string; title: string; description?: string; laneId?: string }
+  | { action: "update"; cwd?: string; cardId?: string; title?: string; description?: string; laneId?: string }
+  | { action: "comment"; cwd?: string; cardId?: string; body: string };
 export type KanbanToolSearch = Extract<KanbanToolRequest, { action: "search" }>;
 /** Board edits: the shared reducers' business. A comment is not a board row. */
 export type KanbanToolMutation = Extract<KanbanToolRequest, { action: "create" | "update" }>;
@@ -106,6 +106,7 @@ export type KanbanToolResult = KanbanToolFailure | {
 } | {
   ok: true;
   action: "create" | "update";
+  projectDir: string;
   card: CardData;
   lane: LaneData;
   nextLaneId: string | null;
@@ -114,11 +115,11 @@ export type KanbanToolResult = KanbanToolFailure | {
 };
 
 const REQUEST_KEYS = {
-  read: ["action", "cardId"],
-  search: ["action", "query", "laneId", "limit"],
-  create: ["action", "title", "description", "laneId"],
-  update: ["action", "cardId", "title", "description", "laneId"],
-  comment: ["action", "cardId", "body"],
+  read: ["action", "cwd", "cardId"],
+  search: ["action", "cwd", "query", "laneId", "limit"],
+  create: ["action", "cwd", "title", "description", "laneId"],
+  update: ["action", "cwd", "cardId", "title", "description", "laneId"],
+  comment: ["action", "cwd", "cardId", "body"],
 } as const;
 
 /** Do not trust SDK validation alone: nested/programmatic callers must obey the same contract. */
@@ -134,6 +135,7 @@ export function parseKanbanToolRequest(input: unknown): { ok: true; request: Kan
   for (const key of Object.keys(raw)) {
     if (!keys.includes(key)) return invalid(`Unknown field "${key}" for kanban ${action}. Allowed fields: ${keys.join(", ")}.`);
   }
+  if (raw.cwd !== undefined && (typeof raw.cwd !== "string" || !raw.cwd.trim())) return invalid("cwd must be a nonblank string.");
   if (action === "search") {
     for (const key of ["query", "laneId"] as const) {
       if (raw[key] === undefined) continue;
@@ -206,7 +208,9 @@ export function resolveKanbanToolCommentCard(
   board: KanbanBoard,
   cardId: string | undefined,
   actor: KanbanToolActor,
+  cross: boolean,
 ): { ok: true; card: KanbanCard } | (KanbanToolFailure & { code: "refused" }) {
+  if (cross && cardId === undefined) return refused("Cross-project comment must name cardId explicitly. Read the target board with its cwd first.");
   const card = cardId === undefined ? cardForSession(board, actor.sessionId) : resolveKanbanCardRef(board, cardId);
   if (!card) {
     return refused(cardId === undefined
@@ -223,7 +227,9 @@ export function applyKanbanToolMutation(
   actor: KanbanToolActor,
   now: number,
   newCardId: string,
+  cross: boolean,
 ): { ok: true; board: KanbanBoard; cardId: string } | (KanbanToolFailure & { code: "refused" }) {
+  if (cross && request.laneId !== undefined) return refused("Cross-project kanban calls may not pass laneId. Create in Backlog without laneId, or comment on the card instead.");
   const current = cardForSession(board, actor.sessionId);
   if (request.action === "create") {
     const lane = request.laneId === undefined ? board.lanes[0] : board.lanes.find((l) => l.id === request.laneId);
@@ -239,9 +245,12 @@ export function applyKanbanToolMutation(
     };
     return { ok: true, board: { ...board, cards: [...board.cards, card], nextCardNumber: number + 1 }, cardId: card.id };
   }
+  if (cross && request.cardId === undefined) return refused("Cross-project update must name cardId explicitly. Read the target board with its cwd first.");
+  if (cross && request.title === undefined && request.description === undefined) return refused("Cross-project update may change title or description only.");
   const resolved = resolveKanbanToolCard(board, request.cardId, actor);
   if (!resolved.ok) return resolved;
   const card = resolved.card;
+  if (cross && card.sessionId !== null) return refused(`Card "${kanbanCardKey(board, card)}" is linked to a session. Cross-project callers may comment on it, not edit or move it.`);
   const lane = board.lanes.find((l) => l.id === (request.laneId ?? card.laneId));
   if (!lane) return refused("Lane not found. Use kanban read to discover the current lane IDs.");
   if (lane.fixed && card.sessionId !== null) return refused("A linked card cannot enter Backlog. Keep it in a work lane; create independent tasks in Backlog.");
@@ -372,7 +381,8 @@ export function kanbanToolRead(
  * `search`: literal text and/or one lane, at most `limit` compact rows. Matching
  * counts are reported so a model narrows the query instead of paging the board.
  */
-export function kanbanToolSearch(board: KanbanBoard, revision: number, sessionId: string, request: KanbanToolSearch): KanbanToolResult {
+export function kanbanToolSearch(board: KanbanBoard, revision: number, sessionId: string, request: KanbanToolSearch, cross: boolean): KanbanToolResult {
+  if (cross && request.laneId !== undefined) return refused("Cross-project kanban calls may not pass laneId. Search without laneId instead.");
   if (request.laneId !== undefined && !board.lanes.some((l) => l.id === request.laneId)) {
     return refused("Lane not found. Use kanban read to discover the current lane IDs.");
   }
@@ -449,5 +459,5 @@ export function kanbanToolMutationResult(board: KanbanBoard, revision: number, s
   const card = board.cards.find((c) => c.id === cardId);
   const index = board.lanes.findIndex((l) => l.id === card?.laneId);
   if (!card || index < 0) return refused("The updated card or its lane is missing. Read the board before continuing.");
-  return { ok: true, action, card: cardData(board, card), lane: board.lanes[index], nextLaneId: board.lanes[index + 1]?.id ?? null, currentCardId: cardForSession(board, sessionId)?.id ?? null, revision };
+  return { ok: true, action, projectDir: board.projectDir, card: cardData(board, card), lane: board.lanes[index], nextLaneId: board.lanes[index + 1]?.id ?? null, currentCardId: cardForSession(board, sessionId)?.id ?? null, revision };
 }

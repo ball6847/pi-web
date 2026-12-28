@@ -60,7 +60,8 @@ import {
 import { isMcpEntryRefusal, validateMcpProject } from "./mcp-entry-request";
 import { readRegularFileText } from "./regular-file";
 import { invalidateSessionPathCache, readSessionDelegatedFrom, readSessionHeader, resolveSessionPath } from "./session-reader";
-import { listWorktrees, resolveProject } from "./worktree";
+import { realPathOrResolved, samePath } from "./paths";
+import { listWorktrees, repoTopLevel, resolveProject } from "./worktree";
 
 // SERVER-ONLY. The kanban board's policy: which file holds a project's board,
 // which folder a request may name, the lock around a read-modify-write, the
@@ -209,19 +210,34 @@ async function sessionCwdOf(sessionId: string): Promise<string | null> {
   }
 }
 
+async function kanbanToolActorCross(projectRoot: string, sessionId: string): Promise<boolean | null> {
+  const sessionCwd = await sessionCwdOf(sessionId);
+  if (!sessionCwd) return null;
+  try {
+    const same = resolve(sessionCwd) === resolve(projectRoot)
+      || resolve((await resolveProject(sessionCwd)).projectRoot) === resolve(projectRoot);
+    return !same;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Whether the session's file exists and belongs to this board's project: its
  * header's folder is the project root, or a worktree of it (a session may run
  * in any checkout of the repository).
  */
 export async function validateSession(cwd: string, sessionId: string): Promise<boolean> {
-  const sessionCwd = await sessionCwdOf(sessionId);
-  if (!sessionCwd) return false;
-  try {
-    if (resolve(sessionCwd) === resolve(cwd)) return true;
-    return resolve((await resolveProject(sessionCwd)).projectRoot) === resolve(cwd);
-  } catch {
-    return false;
+  return (await kanbanToolActorCross(cwd, sessionId)) === false;
+}
+
+async function explicitRepoSubdirRefusal(cwd: string): Promise<KanbanFailure | null> {
+  const realCwd = realPathOrResolved(cwd);
+  const top = await repoTopLevel(cwd);
+  if (top) return samePath(top, realCwd) ? null : failure("cwd-invalid", `cwd is inside a repository but is not its top level. Use ${top} as cwd.`);
+  for (let dir = dirname(realCwd); ; dir = dirname(dir)) {
+    if (existsSync(join(dir, ".git"))) return failure("cwd-invalid", `cwd is inside a repository but is not its top level. Use ${dir} as cwd.`);
+    if (dirname(dir) === dir) return null;
   }
 }
 
@@ -807,24 +823,31 @@ export async function executeKanbanToolRequest(
   const { request } = parsed;
   try {
     checkKanbanSignal(signal);
-    const valid = await validateKanbanCwd(cwd);
+    const explicitCwd = request.cwd;
+    const valid = await validateKanbanCwd(explicitCwd ?? cwd);
     if (!valid.ok) return valid;
+    if (explicitCwd !== undefined) {
+      const subdir = await explicitRepoSubdirRefusal(valid.cwd);
+      if (subdir) return subdir;
+    }
     const projectRoot = await boardProjectRoot(valid.cwd);
-    if (!(await validateSession(projectRoot, actor.sessionId))) {
+    const actorCross = await kanbanToolActorCross(projectRoot, actor.sessionId);
+    if (actorCross === null || (explicitCwd === undefined && actorCross)) {
       return failure("session-missing", "The executing session does not exist in this project yet. Wait for its session file to be saved, then retry.");
     }
+    const cross = explicitCwd !== undefined && actorCross;
     checkKanbanSignal(signal);
     // Who delegated this session, resolved here and never by the caller: a model
     // cannot claim a delegation it was not given. One bounded head read.
     const scoped: KanbanToolActor = {
       ...actor,
-      delegatedFrom: await readSessionDelegatedFrom(actor.sessionId),
+      delegatedFrom: cross ? null : await readSessionDelegatedFrom(actor.sessionId),
     };
     if (request.action === "read" || request.action === "search") {
       const snapshot = await readBoard(valid.cwd, { create: false });
       if (!snapshot.ok) return snapshot;
       // Reads are projections: the overview and search rows never carry card bodies.
-      if (request.action === "search") return kanbanToolSearch(snapshot.board, snapshot.revision, actor.sessionId, request);
+      if (request.action === "search") return kanbanToolSearch(snapshot.board, snapshot.revision, actor.sessionId, request, cross);
       if (request.cardId === undefined) return kanbanToolOverview(snapshot.board, snapshot.revision, actor.sessionId);
       // One card's thread is read through its own (bounded) query: a card read
       // never pulls the whole board's comments, and the overview pulls none.
@@ -841,9 +864,12 @@ export async function executeKanbanToolRequest(
     let written: KanbanComment | null = null;
     const edited = await editBoard(projectRoot, async (board, now) => {
       // Session files can disappear while waiting for the lock, too.
-      if (!(await validateSession(projectRoot, actor.sessionId))) return failure("session-missing", "The executing session no longer exists in this project.");
+      const crossNow = await kanbanToolActorCross(projectRoot, actor.sessionId);
+      if (crossNow === null || (explicitCwd === undefined && crossNow)) return failure("session-missing", "The executing session no longer exists in this project.");
+      const crossUnderLock = explicitCwd !== undefined && crossNow;
+      const actorUnderLock: KanbanToolActor = crossUnderLock ? { ...scoped, delegatedFrom: null } : scoped;
       if (request.action === "comment") {
-        const target = resolveKanbanToolCommentCard(board, request.cardId, scoped);
+        const target = resolveKanbanToolCommentCard(board, request.cardId, actorUnderLock, crossUnderLock);
         if (!target.ok) return target;
         cardId = target.card.id;
         written = {
@@ -857,7 +883,7 @@ export async function executeKanbanToolRequest(
         };
         return { board, comments: [{ kind: "add", comment: written }] };
       }
-      const next = applyKanbanToolMutation(board, request as Exclude<typeof request, KanbanToolComment>, scoped, now, makeKanbanId());
+      const next = applyKanbanToolMutation(board, request as Exclude<typeof request, KanbanToolComment>, actorUnderLock, now, makeKanbanId(), crossUnderLock);
       if (!next.ok) return next;
       cardId = next.cardId;
       return { board: next.board };

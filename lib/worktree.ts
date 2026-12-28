@@ -425,6 +425,16 @@ export async function isWorktreeRoot(cwd: string): Promise<boolean | null> {
   }
 }
 
+export async function repoTopLevel(cwd: string): Promise<string | null> {
+  try {
+    const [, , toplevel] = await readRepositoryAndBranch(cwd);
+    const top = toNativePath(toplevel);
+    return top ? await realPathOrSelfAsync(top) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The base folder for a repository's linked checkouts. */
 export function resolveWorktreeBaseDir(repoRoot: string): string {
   return resolve(`${resolve(repoRoot)}${worktreeBaseSuffix()}`);
