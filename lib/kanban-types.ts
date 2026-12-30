@@ -1,8 +1,7 @@
 /**
  * Client-safe types and constants of the kanban domain: one board per project,
- * stored server-side under pi's shared agent storage
- * (`<agentDir>/kanban/<encoded-project-root>/kanban.json`, `lib/kanban-store.ts`).
- * No node: imports here; the rules live in `lib/kanban-shared.ts`.
+ * served by kanban-core over HTTP. No node: imports here; the rules live in
+ * `lib/kanban-shared.ts`.
  */
 
 export interface KanbanLane {
@@ -183,7 +182,7 @@ export function kanbanCardKey(board: Pick<KanbanBoard, "cardPrefix">, card: Pick
 
 /**
  * The last version the replaced JSON storage wrote. Its files are frozen at 1
- * and imported leniently (`parseJsonBoard` in `lib/kanban-store.ts`); a JSON
+ * and imported leniently (`parseJsonBoard`, formerly in the removed local store); a JSON
  * board claiming a higher version is from a newer pi-web and stays in place.
  */
 export const KANBAN_JSON_SCHEMA_VERSION = 1;
@@ -298,6 +297,24 @@ export interface KanbanBoardResponse {
   board: KanbanBoard;
   revision: number;
 }
+
+export type KanbanFailureCode =
+  | "cwd-invalid"
+  | "cwd-denied"
+  | "cwd-not-directory"
+  | "session-missing"
+  | "refused"
+  | "locked"
+  | "unsupported-schema"
+  | "internal";
+
+export interface KanbanFailure {
+  ok: false;
+  code: KanbanFailureCode;
+  error: string;
+}
+
+export type KanbanBoardResult = { ok: true; board: KanbanBoard; revision: number } | KanbanFailure;
 
 /**
  * What `POST /api/agent/[id]` did with a fresh composer's "Track on board" pick.

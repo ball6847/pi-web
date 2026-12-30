@@ -1,4 +1,4 @@
-import { readKanbanCoreConfig, type KanbanCoreConfig } from "./kanban-core-config";
+import { missingKanbanCoreConfigFailure, readKanbanCoreConfig, type KanbanCoreConfig } from "./kanban-core-config";
 import { resolveKanbanCoreDeviceId } from "./kanban-core-device";
 import {
   createKanbanCoreClient,
@@ -10,14 +10,12 @@ import {
 import { createKanbanCoreProjectResolver, type KanbanCoreProjectResolver } from "./kanban-core-project";
 import { readKanbanCoreBoard } from "./kanban-core-board";
 import type { KanbanSessionCardPick } from "./kanban-shared";
-import type { KanbanRequest } from "./kanban-types";
-import type { KanbanBoardResult, KanbanFailure, KanbanFailureCode } from "./kanban-store";
+import type { KanbanBoardResult, KanbanFailure, KanbanFailureCode, KanbanRequest } from "./kanban-types";
 
 type GitRunner = (cwd: string, args: string[]) => Promise<string>;
 type KanbanCoreClient = ReturnType<typeof createKanbanCoreClient>;
 type BoardFailureCode = KanbanFailureCode | "invalid-request";
 
-const NOT_CONFIGURED_ERROR = "kanban-core is not configured: KANBAN_CORE_API_KEY is missing";
 const ADVANCE_REFUSED_ERROR = "The board's rules refuse \"advance-card\" here";
 const CREATE_FOR_SESSION_REFUSED_ERROR = "The board's rules refuse \"create-card-for-session\" here";
 const ATTACH_REFUSED_ERROR = "That card cannot be attached to this session. Pick a card this session may own, in a work lane.";
@@ -45,7 +43,7 @@ export interface KanbanCoreMutationDeps {
 
 interface MutationRuntime {
   apiKey: string;
-  config?: KanbanCoreConfig;
+  config: KanbanCoreConfig;
   client: KanbanCoreClient;
   resolver: KanbanCoreProjectResolver;
 }
@@ -91,16 +89,10 @@ function internalFailure(error: unknown, apiKey: string): KanbanFailure {
 
 function createRuntime(deps: KanbanCoreMutationDeps): { ok: true; runtime: MutationRuntime } | KanbanFailure {
   const config = deps.config ?? readKanbanCoreConfig();
-  let client: KanbanCoreClient;
-  if (deps.client) {
-    client = deps.client;
-  } else if (config) {
-    client = createKanbanCoreClient(config);
-  } else {
-    return { ok: false, code: "internal", error: NOT_CONFIGURED_ERROR };
-  }
+  if (!config) return missingKanbanCoreConfigFailure();
+  const client = deps.client ?? createKanbanCoreClient(config);
   const resolver = deps.resolver ?? createKanbanCoreProjectResolver(client, deps.runGit ? { runGit: deps.runGit } : {});
-  return { ok: true, runtime: { apiKey: config?.apiKey ?? "", client, resolver, ...(config ? { config } : {}) } };
+  return { ok: true, runtime: { apiKey: config.apiKey, config, client, resolver } };
 }
 
 async function resolveDeviceId(
@@ -234,7 +226,7 @@ export async function applyKanbanCoreMutation(
     const written = await applyCoreMutation(runtime, resolved.data.boardId, action, deps);
     if (!written.ok) return written;
     return await readKanbanCoreBoard(cwd, { creating: false }, {
-      ...(runtime.config ? { config: runtime.config } : {}),
+      config: runtime.config,
       client: runtime.client,
       resolver: runtime.resolver,
       ...(deps.runGit ? { runGit: deps.runGit } : {}),
@@ -292,7 +284,7 @@ export async function attachKanbanCoreSessionCard(
       if (!result.ok) return failureFromCore(result, runtime.apiKey);
     }
     return await readKanbanCoreBoard(cwd, { creating: false }, {
-      ...(runtime.config ? { config: runtime.config } : {}),
+      config: runtime.config,
       client: runtime.client,
       resolver: runtime.resolver,
       ...(deps.runGit ? { runGit: deps.runGit } : {}),

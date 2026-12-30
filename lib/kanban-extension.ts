@@ -1,16 +1,13 @@
 import type { ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent";
-import { isKanbanCoreEnabled, readKanbanCoreConfig } from "./kanban-core-config";
 import { readKanbanCoreNoticeBoard } from "./kanban-core-board";
 import { executeKanbanCoreToolRequest } from "./kanban-core-tool";
 import { cardForSession, kanbanBoardNotice, KANBAN_DELEGATED_NOTICE_TEMPLATE, kanbanNoticeValues, renderKanbanNoticeTemplate } from "./kanban-shared";
-import { executeKanbanToolRequest, readBoard } from "./kanban-store";
-import { readSessionDelegatedFrom } from "./session-reader";
 import { parseKanbanToolRequest, type KanbanToolResult } from "./kanban-tool-domain";
 import { KanbanToolOutputSchema, KanbanToolParameters } from "./kanban-tool-schema";
 import { isReadOnlySelection } from "./mcp-read-only-policy";
 import { readSessionToolSelection } from "./session-tool-selection";
 import { KANBAN_LANE_INSTRUCTIONS_MAX, KANBAN_LANE_INSTRUCTIONS_TOTAL_MAX, KANBAN_NOTICE_LANE_LIMIT } from "./kanban-tool-limits";
-import { kanbanCardKey, type KanbanCard, type KanbanLane } from "./kanban-types";
+import { kanbanCardKey, type KanbanBoardResult, type KanbanCard, type KanbanLane } from "./kanban-types";
 import type { SessionEntry } from "./types";
 
 export const KANBAN_EXTENSION_NAME = "pi-web-kanban";
@@ -306,19 +303,13 @@ async function cardNoticeForRun(ctx: ExtensionContext, memory: NoticeMemory, del
  * the caller's card by inheritance. The store checks that `delegatedFrom` is
  * the real caller before a child can act on a card it does not own.
  */
-async function noticeCard(snapshot: Awaited<ReturnType<typeof readBoard>>, sessionId: string): Promise<{ card: KanbanCard | null; delegated: boolean }> {
+function noticeCard(snapshot: KanbanBoardResult, sessionId: string): { card: KanbanCard | null; delegated: boolean } {
   if (!snapshot.ok) return { card: null, delegated: false };
   const own = cardForSession(snapshot.board, sessionId);
-  if (own) return { card: own, delegated: false };
-  if (isKanbanCoreEnabled()) return { card: null, delegated: false };
-  const delegatedFrom = await readSessionDelegatedFrom(sessionId);
-  if (!delegatedFrom) return { card: null, delegated: false };
-  const delegated = cardForSession(snapshot.board, delegatedFrom);
-  return { card: delegated, delegated: delegated !== null };
+  return { card: own, delegated: false };
 }
 
-async function readNoticeBoard(ctx: ExtensionContext): Promise<Awaited<ReturnType<typeof readBoard>>> {
-  if (!isKanbanCoreEnabled()) return readBoard(ctx.cwd, { create: false });
+function readNoticeBoard(ctx: ExtensionContext): Promise<KanbanBoardResult> {
   return readKanbanCoreNoticeBoard(ctx.cwd, { sessionId: ctx.sessionManager.getSessionId() });
 }
 
@@ -333,7 +324,7 @@ async function noticeForSession(
   const context = contextEntries(ctx);
   const prior = priorState(ctx, memory, sessionId, context);
   const resolved = delegatedCard
-    ? await noticeCard(snapshot, sessionId)
+    ? noticeCard(snapshot, sessionId)
     : { card: snapshot.ok ? cardForSession(snapshot.board, sessionId) : null, delegated: false };
   const card = resolved.card;
   const boardNotice = kanbanBoardNotice(snapshot.board);
@@ -481,15 +472,10 @@ export function createKanbanExtension(options?: KanbanNoticeOptions): InlineExte
             return toolResult({ ok: false, code: "read-only", error: "This session is read-only. Use kanban read or search; switch to a write-capable session or subagent profile to create, update or comment on tasks." });
           }
           const sessionId = ctx.sessionManager.getSessionId();
-          const result = isKanbanCoreEnabled()
-            ? await executeKanbanCoreToolRequest(ctx.cwd, {
-              sessionId,
-              sessionTitle: ctx.sessionManager.getSessionName() ?? sessionId,
-            }, parsed.request, { config: readKanbanCoreConfig()! }, signal)
-            : await executeKanbanToolRequest(ctx.cwd, {
-              sessionId,
-              sessionTitle: ctx.sessionManager.getSessionName() ?? sessionId,
-            }, parsed.request, signal);
+          const result = await executeKanbanCoreToolRequest(ctx.cwd, {
+            sessionId,
+            sessionTitle: ctx.sessionManager.getSessionName() ?? sessionId,
+          }, parsed.request, {}, signal);
           // A claim or lane change is news now, not at the next user turn: a long
           // autonomous run must hear its runway before it keeps working.
           if (result.ok && (result.action === "create" || result.action === "update") && result.card.sessionId === sessionId) {

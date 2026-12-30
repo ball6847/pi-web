@@ -1,8 +1,7 @@
 import { NextResponse } from "next/server";
-import { KANBAN_ACTIVITY_PAGE_LIMIT, type KanbanActivityResponse } from "@/lib/kanban-types";
-import { isKanbanCoreEnabled } from "@/lib/kanban-core-config";
+import { type KanbanActivityResponse, type KanbanFailure, type KanbanFailureCode } from "@/lib/kanban-types";
 import { readKanbanCoreCardActivity } from "@/lib/kanban-core-board";
-import { readCardActivityFor, validateKanbanCwd, type KanbanFailure, type KanbanFailureCode } from "@/lib/kanban-store";
+import { validateKanbanCwd } from "@/lib/kanban-cwd";
 import { isApiRequestAllowed } from "@/lib/request-security";
 
 // One card's activity — the detail tab's own read. Deliberately NOT part of
@@ -14,8 +13,7 @@ import { isApiRequestAllowed } from "@/lib/request-security";
 //     KANBAN_ACTIVITY_PAGE_LIMIT rows, or the page just before `before` (the
 //     oldest row a client already shows). `total` counts the whole trail.
 //     A board that has none answers empty, revision 0, and is not created by
-//     reading. Nothing writes here: an event is derived from the board write
-//     that caused it (`lib/kanban-store.ts`).
+//     reading. Nothing writes here: kanban-core derives events from board writes.
 //
 // The typed refusals are the board's own (400/403/423/500, `{ error, code }`).
 
@@ -53,26 +51,7 @@ export async function GET(req: Request) {
       { status: 400 },
     );
   }
-  if (isKanbanCoreEnabled()) {
-    const result = await readKanbanCoreCardActivity(valid.cwd, cardId);
-    if (!result.ok) return failureResponse(result);
-    return NextResponse.json({
-      cardId,
-      activity: result.activity,
-      total: result.total,
-      revision: result.revision,
-    } satisfies KanbanActivityResponse);
-  }
-  // The cursor is an activity id, never an offset: a concurrent write must not
-  // shift the page. Anything malformed reads the newest page instead.
-  const before = params.get("before");
-  if (before !== null && (!before || before.length > MAX_ID)) {
-    return NextResponse.json(
-      { error: `before must be an activity id of at most ${MAX_ID} characters`, code: "invalid-request" },
-      { status: 400 },
-    );
-  }
-  const result = await readCardActivityFor(valid.cwd, cardId, KANBAN_ACTIVITY_PAGE_LIMIT, before);
+  const result = await readKanbanCoreCardActivity(valid.cwd, cardId);
   if (!result.ok) return failureResponse(result);
   return NextResponse.json({
     cardId,

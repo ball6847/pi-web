@@ -1,4 +1,4 @@
-import { readKanbanCoreConfig, type KanbanCoreConfig } from "./kanban-core-config";
+import { missingKanbanCoreConfigFailure, readKanbanCoreConfig, type KanbanCoreConfig } from "./kanban-core-config";
 import {
   createKanbanCoreClient,
   type KanbanCoreActivityLine,
@@ -12,9 +12,8 @@ import {
 } from "./kanban-core-client";
 import { resolveKanbanCoreDeviceId } from "./kanban-core-device";
 import { createKanbanCoreProjectResolver, type KanbanCoreProjectResolver } from "./kanban-core-project";
-import type { KanbanActivity, KanbanBoard, KanbanCard, KanbanComment, KanbanLane } from "./kanban-types";
+import type { KanbanActivity, KanbanBoard, KanbanBoardResult, KanbanCard, KanbanComment, KanbanFailure, KanbanFailureCode, KanbanLane } from "./kanban-types";
 import { defaultCardPrefix, defaultLanes } from "./kanban-types";
-import type { KanbanBoardResult, KanbanFailure, KanbanFailureCode } from "./kanban-store";
 import { resolveProject } from "./worktree";
 
 type GitRunner = (cwd: string, args: string[]) => Promise<string>;
@@ -22,7 +21,6 @@ type KanbanCoreClient = ReturnType<typeof createKanbanCoreClient>;
 type BoardFailureCode = KanbanFailureCode | "invalid-request";
 
 const SEARCH_LIMIT = 50;
-const NOT_CONFIGURED_ERROR = "kanban-core is not configured: KANBAN_CORE_API_KEY is missing";
 
 export interface KanbanCoreBoardDeps {
   config?: KanbanCoreConfig;
@@ -72,16 +70,10 @@ function internalFailure(error: unknown, apiKey: string): KanbanFailure {
 
 function createRuntime(deps: KanbanCoreBoardDeps): { ok: true; runtime: BoardRuntime } | KanbanFailure {
   const config = deps.config ?? readKanbanCoreConfig();
-  let client: KanbanCoreClient;
-  if (deps.client) {
-    client = deps.client;
-  } else if (config) {
-    client = createKanbanCoreClient(config);
-  } else {
-    return { ok: false, code: "internal", error: NOT_CONFIGURED_ERROR };
-  }
+  if (!config) return missingKanbanCoreConfigFailure();
+  const client = deps.client ?? createKanbanCoreClient(config);
   const resolver = deps.resolver ?? createKanbanCoreProjectResolver(client, deps.runGit ? { runGit: deps.runGit } : {});
-  return { ok: true, runtime: { apiKey: config?.apiKey ?? "", client, resolver } };
+  return { ok: true, runtime: { apiKey: config.apiKey, client, resolver } };
 }
 
 function emptyBoard(projectDir: string): KanbanBoard {

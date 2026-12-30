@@ -1,9 +1,7 @@
 import { NextResponse } from "next/server";
 import { resolveSessionPath } from "@/lib/session-reader";
 import { startRpcSession, getRpcSession, evictStaleRpcSession, setRpcSessionTools } from "@/lib/rpc-manager";
-import { isKanbanCoreEnabled } from "@/lib/kanban-core-config";
 import { attachKanbanCoreSessionCard } from "@/lib/kanban-core-mutations";
-import { attachNewSessionCard } from "@/lib/kanban-store";
 import { shortenText } from "@/lib/text-cut";
 import type { KanbanAttachOutcome } from "@/lib/kanban-types";
 import type { KanbanSessionCardPick } from "@/lib/kanban-shared";
@@ -41,9 +39,7 @@ function firstMessageTitle(message: unknown, fallback: string): string {
  */
 async function attachPickedCard(cwd: string, sessionId: string, title: string, pick: KanbanSessionCardPick): Promise<KanbanAttachOutcome> {
   try {
-    const attached = isKanbanCoreEnabled()
-      ? await attachKanbanCoreSessionCard(cwd, { sessionId, sessionTitle: title }, pick)
-      : await attachNewSessionCard(cwd, { sessionId, sessionTitle: title }, pick);
+    const attached = await attachKanbanCoreSessionCard(cwd, { sessionId, sessionTitle: title }, pick);
     return attached.ok
       ? { ok: true, board: attached.board, revision: attached.revision }
       : { ok: false, error: attached.error, code: attached.code };

@@ -9,8 +9,7 @@ import {
   KANBAN_SEARCH_DEFAULT_LIMIT,
   KANBAN_SEARCH_MAX_LIMIT,
 } from "./kanban-tool-limits";
-import type { KanbanFailureCode } from "./kanban-store";
-import { kanbanCardKey, type KanbanActivity, type KanbanActivityKind, type KanbanBoard, type KanbanCard, type KanbanComment, type KanbanLane } from "./kanban-types";
+import { kanbanCardKey, type KanbanActivity, type KanbanActivityKind, type KanbanBoard, type KanbanCard, type KanbanComment, type KanbanFailureCode, type KanbanLane } from "./kanban-types";
 
 /** Agent requests are deliberately separate from the browser's link-stealing actions. */
 export type KanbanToolRequest =

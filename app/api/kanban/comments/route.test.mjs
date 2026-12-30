@@ -224,3 +224,17 @@ test("GET maps kanban-core failures like the board module and never leaks the ap
   assert.equal(redacted.status, 500);
   assert.deepEqual(redacted.body, { error: "failed with [redacted]", code: "internal" });
 });
+
+test("GET returns 400 with the env message when kanban-core config is missing", async (t) => {
+  const f = await fixture(t, () => ({ status: 500, body: { ok: false, code: "internal", error: "unexpected request" } }));
+  delete process.env.KANBAN_CORE_API_KEY;
+  delete process.env.KANBAN_CORE_BASE_URL;
+
+  const result = await getComments(f.project);
+
+  assert.equal(result.status, 400);
+  assert.equal(result.body.code, "refused");
+  assert.match(result.body.error, /KANBAN_CORE_BASE_URL/);
+  assert.match(result.body.error, /KANBAN_CORE_API_KEY/);
+  assert.equal(f.requests.length, 0);
+});

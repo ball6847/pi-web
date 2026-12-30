@@ -1,4 +1,4 @@
-import type { KanbanCoreConfig } from "./kanban-core-config";
+import { missingKanbanCoreConfigFailure, readKanbanCoreConfig, type KanbanCoreConfig } from "./kanban-core-config";
 import { resolveKanbanCoreDeviceId } from "./kanban-core-device";
 import {
   createKanbanCoreClient,
@@ -36,7 +36,7 @@ type FailureCode = KanbanToolFailure["code"];
 const CANCELLED_ERROR = "Kanban call cancelled before writing. Read the board before retrying a creation.";
 
 export interface KanbanCoreToolDeps {
-  config: KanbanCoreConfig;
+  config?: KanbanCoreConfig;
   client?: ReturnType<typeof createKanbanCoreClient>;
   resolver?: KanbanCoreProjectResolver;
   deviceId?: string;
@@ -72,9 +72,9 @@ function mapCoreFailure(failure: KanbanCoreFailure, apiKey: string): KanbanToolF
   return toolFailure(mapFailureCode(failure.code), failure.error, apiKey);
 }
 
-async function resolveDeviceId(deps: KanbanCoreToolDeps): Promise<{ ok: true; deviceId: string } | KanbanToolFailure> {
+async function resolveDeviceId(deps: KanbanCoreToolDeps, apiKey: string): Promise<{ ok: true; deviceId: string } | KanbanToolFailure> {
   const resolved = await resolveKanbanCoreDeviceId(deps.deviceId);
-  if (!resolved.ok) return toolFailure("internal", resolved.error, deps.config.apiKey);
+  if (!resolved.ok) return toolFailure("internal", resolved.error, apiKey);
   return resolved;
 }
 
@@ -204,18 +204,19 @@ export async function executeKanbanCoreToolRequest(
   cwd: string,
   actor: KanbanToolActor,
   input: unknown,
-  deps: KanbanCoreToolDeps,
+  deps: KanbanCoreToolDeps = {},
   signal?: AbortSignal,
 ): Promise<KanbanToolResult> {
   const parsed = parseKanbanToolRequest(input);
   if (!parsed.ok) return parsed;
   const { request } = parsed;
-  const { config } = deps;
+  const config = deps.config ?? readKanbanCoreConfig();
+  if (!config) return missingKanbanCoreConfigFailure();
   if (signal?.aborted) return toolFailure("refused", CANCELLED_ERROR, config.apiKey);
   try {
     const client = deps.client ?? createKanbanCoreClient(config);
     const resolver = deps.resolver ?? createKanbanCoreProjectResolver(client, deps.runGit ? { runGit: deps.runGit } : {});
-    const device = await resolveDeviceId(deps);
+    const device = await resolveDeviceId(deps, config.apiKey);
     if (!device.ok) return device;
     const targetCwd = request.cwd ?? cwd;
     const create = request.action === "create" || request.action === "update" || request.action === "comment";

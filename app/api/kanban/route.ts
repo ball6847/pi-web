@@ -1,22 +1,20 @@
 import { NextResponse } from "next/server";
 import { KANBAN_COMMENT_MAX, KANBAN_LANE_INSTRUCTIONS_MAX, KANBAN_NOTICE_TEMPLATE_MAX, KANBAN_REMINDER_TURNS_MAX } from "@/lib/kanban-tool-limits";
-import { KANBAN_PREFIX_MAX, type KanbanBoardResponse, type KanbanRequest } from "@/lib/kanban-types";
-import { isKanbanCoreEnabled } from "@/lib/kanban-core-config";
-import { readKanbanCoreBoard, readKanbanCoreRevision } from "@/lib/kanban-core-board";
-import { applyKanbanCoreMutation } from "@/lib/kanban-core-mutations";
 import {
-  applyMutation,
-  getBoardRevision,
-  readBoard,
-  validateKanbanCwd,
+  KANBAN_PREFIX_MAX,
+  type KanbanBoardResponse,
   type KanbanBoardResult,
   type KanbanFailure,
   type KanbanFailureCode,
-} from "@/lib/kanban-store";
+  type KanbanRequest,
+} from "@/lib/kanban-types";
+import { readKanbanCoreBoard, readKanbanCoreRevision } from "@/lib/kanban-core-board";
+import { applyKanbanCoreMutation } from "@/lib/kanban-core-mutations";
+import { validateKanbanCwd } from "@/lib/kanban-cwd";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 
-// The project's kanban board, shared by every worktree of the repository
-// (`<agentDir>/kanban/<encoded-project-root>/kanban.json`; `lib/kanban-store.ts`).
+// The project's kanban board, backed by kanban-core (`KANBAN_CORE_BASE_URL`,
+// `KANBAN_CORE_API_KEY`) and shared by every worktree of the repository.
 //
 // GET  ?cwd=<absolute project folder>           → { board, revision }; a board
 //      never written is created with the default lanes (the one write a GET makes),
@@ -216,20 +214,17 @@ export async function GET(req: Request) {
   const params = new URL(req.url).searchParams;
   const valid = await validateKanbanCwd(params.get("cwd"));
   if (!valid.ok) return failureResponse(valid);
-  const usingKanbanCore = isKanbanCoreEnabled();
   if (params.get("revOnly") === "1") {
-    const result = usingKanbanCore ? await readKanbanCoreRevision(valid.cwd) : await getBoardRevision(valid.cwd);
+    const result = await readKanbanCoreRevision(valid.cwd);
     return result.ok ? NextResponse.json({ revision: result.revision }) : failureResponse(result);
   }
-  // Only the creating read can write (first-read auto-create, pruning), and a
+  // Only the creating read can write (first-read auto-create), and a
   // cross-site no-cors GET cannot read the body anyway — so the request gate is
   // needed exactly there. `create=0` never writes (the strip and composer
   // watchers use it): a missing board reads as empty, revision 0.
   const creating = params.get("create") !== "0";
   if (creating && !isApiRequestAllowed(req)) return refusal(403, "request-denied", "Untrusted API request");
-  return boardResponse(await (usingKanbanCore
-    ? readKanbanCoreBoard(valid.cwd, { creating })
-    : readBoard(valid.cwd, { create: creating })));
+  return boardResponse(await readKanbanCoreBoard(valid.cwd, { creating }));
 }
 
 export async function POST(req: Request) {
@@ -253,9 +248,5 @@ export async function POST(req: Request) {
     if (error instanceof Invalid) return refusal(400, "invalid-request", error.message);
     throw error;
   }
-  // The store re-checks the folder and, for an action that links a session,
-  // that the session exists (404), then prunes dead links from the result.
-  return boardResponse(await (isKanbanCoreEnabled()
-    ? applyKanbanCoreMutation(valid.cwd, action)
-    : applyMutation(valid.cwd, action)));
+  return boardResponse(await applyKanbanCoreMutation(valid.cwd, action));
 }

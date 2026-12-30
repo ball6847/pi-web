@@ -1,9 +1,7 @@
 import { NextResponse } from "next/server";
-import { KANBAN_COMMENT_PAGE_LIMIT } from "@/lib/kanban-tool-limits";
-import { isKanbanCoreEnabled } from "@/lib/kanban-core-config";
 import { readKanbanCoreCardComments } from "@/lib/kanban-core-board";
-import type { KanbanCommentsResponse } from "@/lib/kanban-types";
-import { readCardCommentsFor, validateKanbanCwd, type KanbanFailure, type KanbanFailureCode } from "@/lib/kanban-store";
+import type { KanbanCommentsResponse, KanbanFailure, KanbanFailureCode } from "@/lib/kanban-types";
+import { validateKanbanCwd } from "@/lib/kanban-cwd";
 import { isApiRequestAllowed } from "@/lib/request-security";
 
 // One card's comments — the detail tab's read. Deliberately NOT part of
@@ -53,9 +51,7 @@ export async function GET(req: Request) {
       { status: 400 },
     );
   }
-  const result = isKanbanCoreEnabled()
-    ? await readKanbanCoreCardComments(valid.cwd, cardId)
-    : await readCardCommentsFor(valid.cwd, cardId, KANBAN_COMMENT_PAGE_LIMIT);
+  const result = await readKanbanCoreCardComments(valid.cwd, cardId);
   if (!result.ok) return failureResponse(result);
   return NextResponse.json({
     cardId,
