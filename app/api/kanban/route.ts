@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { KANBAN_COMMENT_MAX, KANBAN_LANE_INSTRUCTIONS_MAX, KANBAN_NOTICE_TEMPLATE_MAX, KANBAN_REMINDER_TURNS_MAX } from "@/lib/kanban-tool-limits";
 import { KANBAN_PREFIX_MAX, type KanbanBoardResponse, type KanbanRequest } from "@/lib/kanban-types";
+import { isKanbanCoreEnabled } from "@/lib/kanban-core-config";
+import { readKanbanCoreBoard, readKanbanCoreRevision } from "@/lib/kanban-core-board";
 import {
   applyMutation,
   getBoardRevision,
@@ -41,7 +43,8 @@ import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security"
 // the project, 423 while another process holds the file, 500 otherwise. The
 // folder is checked first, exactly as `/api/mcp` checks its project.
 
-const STATUS: Record<KanbanFailureCode, number> = {
+const STATUS: Record<KanbanFailureCode | "invalid-request", number> = {
+  "invalid-request": 400,
   "cwd-invalid": 400,
   "cwd-not-directory": 400,
   "cwd-denied": 403,
@@ -212,8 +215,9 @@ export async function GET(req: Request) {
   const params = new URL(req.url).searchParams;
   const valid = await validateKanbanCwd(params.get("cwd"));
   if (!valid.ok) return failureResponse(valid);
+  const usingKanbanCore = isKanbanCoreEnabled();
   if (params.get("revOnly") === "1") {
-    const result = await getBoardRevision(valid.cwd);
+    const result = usingKanbanCore ? await readKanbanCoreRevision(valid.cwd) : await getBoardRevision(valid.cwd);
     return result.ok ? NextResponse.json({ revision: result.revision }) : failureResponse(result);
   }
   // Only the creating read can write (first-read auto-create, pruning), and a
@@ -222,12 +226,15 @@ export async function GET(req: Request) {
   // watchers use it): a missing board reads as empty, revision 0.
   const creating = params.get("create") !== "0";
   if (creating && !isApiRequestAllowed(req)) return refusal(403, "request-denied", "Untrusted API request");
-  return boardResponse(await readBoard(valid.cwd, { create: creating }));
+  return boardResponse(await (usingKanbanCore
+    ? readKanbanCoreBoard(valid.cwd, { creating })
+    : readBoard(valid.cwd, { create: creating })));
 }
 
 export async function POST(req: Request) {
   if (!isApiRequestAllowed(req)) return refusal(403, "request-denied", "Untrusted API request");
   if (!hasJsonContentType(req)) return refusal(415, "content-type", "Content-Type must be application/json");
+  if (isKanbanCoreEnabled()) return refusal(400, "refused", "Board screen writes to kanban-core are not wired yet");
   let body: unknown;
   try {
     body = await req.json();

@@ -1,0 +1,504 @@
+import type { KanbanCoreConfig } from "./kanban-core-config";
+
+export interface KanbanCoreOk<T> {
+  ok: true;
+  data: T;
+  revision?: number;
+}
+
+export interface KanbanCoreFailure {
+  ok: false;
+  code: string;
+  error: string;
+  status?: number;
+}
+
+export type KanbanCoreResult<T> = KanbanCoreOk<T> | KanbanCoreFailure;
+
+export interface KanbanCoreCard {
+  id: string;
+  number: number;
+  key: string;
+  title: string;
+  description: string;
+  laneId: string;
+  deviceId: string | null;
+  sessionId: string | null;
+  sessionTitle: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface KanbanCoreLane {
+  id: string;
+  name: string;
+  description: string;
+  instructions?: string;
+  fixed?: boolean;
+}
+
+export interface KanbanCoreLaneOverview {
+  id: string;
+  name: string;
+  description: string;
+  cardCount: number;
+  fixed?: boolean;
+}
+
+export interface KanbanCoreLaneCount {
+  id: string;
+  name: string;
+  cardCount: number;
+}
+
+export interface KanbanCoreCardSummary {
+  id: string;
+  key: string;
+  title: string;
+  laneId: string;
+  linked?: true;
+  excerpt: string;
+}
+
+export interface KanbanCoreComment {
+  id: string;
+  cardId: string;
+  author: "user" | "agent";
+  sessionId: string | null;
+  sessionTitle: string | null;
+  body: string;
+  createdAt: number;
+}
+
+export type KanbanCoreActivityKind = "created" | "moved" | "title" | "description" | "linked" | "unlinked" | "lane-deleted";
+
+export interface KanbanCoreActivityLine {
+  kind: KanbanCoreActivityKind;
+  at: number;
+  from?: string;
+  to?: string;
+  actor?: string;
+}
+
+export interface KanbanCoreBoardOverview {
+  ok: true;
+  action: "read";
+  boardId: string;
+  cardPrefix: string;
+  lanes: KanbanCoreLaneOverview[];
+  totalCards: number;
+  currentCard: KanbanCoreCard | null;
+  revision: number;
+}
+
+export interface KanbanCoreCardRead {
+  ok: true;
+  action: "read";
+  boardId: string;
+  card: KanbanCoreCard;
+  lane: KanbanCoreLane;
+  nextLaneId: string | null;
+  currentCardId: string | null;
+  revision: number;
+  comments: KanbanCoreComment[];
+  commentCount: number;
+  activity: KanbanCoreActivityLine[];
+  activityTotal: number;
+}
+
+export interface KanbanCoreSearchResult {
+  ok: true;
+  action: "search";
+  boardId: string;
+  lanes: KanbanCoreLaneCount[];
+  cards: KanbanCoreCardSummary[];
+  matched: number;
+  total: number;
+  hasMore: boolean;
+  hint?: string;
+  currentCardId: string | null;
+  revision: number;
+}
+
+export interface KanbanCoreCardMutation {
+  ok: true;
+  action: "create" | "update" | "link" | "unlink";
+  boardId: string;
+  card: KanbanCoreCard;
+  lane: KanbanCoreLane;
+  nextLaneId: string | null;
+  currentCardId: string | null;
+  revision: number;
+}
+
+export interface KanbanCoreCommentResult {
+  ok: true;
+  action: "comment";
+  boardId: string;
+  comment: KanbanCoreComment;
+  card: KanbanCoreCard;
+  lane: KanbanCoreLane;
+  nextLaneId: string | null;
+  currentCardId: string | null;
+  revision: number;
+}
+
+export interface KanbanCoreBoardCreated {
+  ok: true;
+  boardId: string;
+  cardPrefix: string;
+  revision: number;
+  lanes: KanbanCoreLaneOverview[];
+  totalCards: number;
+}
+
+export interface KanbanCoreBoardListItem {
+  boardId: string;
+  cardPrefix: string;
+  revision: number;
+}
+
+export interface KanbanCoreBoardList {
+  ok: true;
+  boards: KanbanCoreBoardListItem[];
+}
+
+export interface KanbanCoreResolveProjectResult {
+  ok: true;
+  boardId: string;
+}
+
+export interface KanbanCoreReadIdentity {
+  deviceId?: string;
+  sessionId?: string;
+}
+
+export interface KanbanCoreRequestOptions {
+  ifMatch?: string;
+}
+
+export interface KanbanCoreSearchParams {
+  query?: string;
+  laneId?: string;
+  limit?: number;
+}
+
+export interface KanbanCoreCreateBoardRequest {
+  remoteUrl: string;
+  cardPrefix?: string;
+}
+
+export interface KanbanCoreCreateCardRequest {
+  title: string;
+  description?: string;
+  laneId?: string;
+  deviceId?: string;
+  sessionId?: string;
+  sessionTitle?: string;
+}
+
+export interface KanbanCoreUpdateCardRequest {
+  title?: string;
+  description?: string;
+  laneId?: string;
+  deviceId?: string;
+  sessionId?: string;
+  sessionTitle?: string;
+  delegatedFromSessionId?: string;
+}
+
+export interface KanbanCoreCommentRequest {
+  body: string;
+  deviceId?: string;
+  sessionId?: string;
+  sessionTitle?: string;
+}
+
+export interface KanbanCoreLinkCardRequest {
+  deviceId: string;
+  sessionId: string;
+  sessionTitle?: string;
+}
+
+export interface KanbanCoreUnlinkCardRequest {
+  deviceId?: string;
+  sessionId?: string;
+  sessionTitle?: string;
+}
+
+type HttpMethod = "GET" | "POST" | "PATCH";
+
+interface RequestSpec {
+  method: HttpMethod;
+  path: string;
+  body?: unknown;
+  identity?: KanbanCoreReadIdentity;
+  ifMatch?: string;
+}
+
+function encoded(value: string): string {
+  return encodeURIComponent(value);
+}
+
+function nonblank(value: string | undefined): string | null {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : null;
+}
+
+function ifMatchHeader(value: string | undefined): string | null {
+  const trimmed = value?.trim();
+  if (!trimmed) return null;
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) return trimmed;
+  return `"${trimmed}"`;
+}
+
+function identityHeaders(identity: KanbanCoreReadIdentity | undefined): Record<string, string> {
+  const headers: Record<string, string> = {};
+  const deviceId = nonblank(identity?.deviceId);
+  if (deviceId) headers["X-Device-Id"] = deviceId;
+  const sessionId = nonblank(identity?.sessionId);
+  if (sessionId) headers["X-Session-Id"] = sessionId;
+  return headers;
+}
+
+function queryString(params: KanbanCoreSearchParams): string {
+  const parts: string[] = [];
+  if (params.query !== undefined) parts.push(`query=${encoded(params.query)}`);
+  if (params.laneId !== undefined) parts.push(`laneId=${encoded(params.laneId)}`);
+  if (params.limit !== undefined) parts.push(`limit=${encoded(String(params.limit))}`);
+  return parts.length > 0 ? `?${parts.join("&")}` : "";
+}
+
+function revisionOf(value: unknown): number | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const revision = (value as { revision?: unknown }).revision;
+  return typeof revision === "number" ? revision : undefined;
+}
+
+function parseFailureEnvelope(text: string): { code: string; error: string } | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (typeof value !== "object" || value === null) return null;
+  const record = value as Record<string, unknown>;
+  if (record.ok !== false) return null;
+  if (typeof record.code !== "string" || typeof record.error !== "string") return null;
+  return { code: record.code, error: record.error };
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export function createKanbanCoreClient(config: KanbanCoreConfig, fetchImpl: typeof fetch = fetch) {
+  const baseUrl = config.baseUrl.replace(/\/+$/, "");
+  const apiKey = config.apiKey;
+
+  function redact(text: string): string {
+    return apiKey ? text.split(apiKey).join("[redacted]") : text;
+  }
+
+  function fail(code: string, error: string, status?: number): KanbanCoreFailure {
+    const failure: KanbanCoreFailure = { ok: false, code, error: redact(error) };
+    if (status !== undefined) failure.status = status;
+    return failure;
+  }
+
+  async function readSuccess<T>(response: Response): Promise<KanbanCoreResult<T>> {
+    let parsed: unknown;
+    try {
+      parsed = await response.json();
+    } catch (error) {
+      return fail("internal", `kanban-core returned invalid JSON (HTTP ${response.status}): ${errorMessage(error)}`);
+    }
+    const revision = revisionOf(parsed);
+    if (revision === undefined) return { ok: true, data: parsed as T };
+    return { ok: true, data: parsed as T, revision };
+  }
+
+  async function readFailure(response: Response): Promise<KanbanCoreFailure> {
+    const status = response.status;
+    let text: string;
+    try {
+      text = typeof response.text === "function" ? await response.text() : JSON.stringify(await response.json());
+    } catch {
+      return fail("internal", `kanban-core request failed (HTTP ${status})`, status);
+    }
+    const envelope = parseFailureEnvelope(text);
+    if (envelope) return fail(envelope.code, envelope.error, status);
+    return fail("internal", `kanban-core request failed (HTTP ${status})`, status);
+  }
+
+  async function request<T>(spec: RequestSpec): Promise<KanbanCoreResult<T>> {
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${apiKey}`,
+      accept: "application/json",
+      ...identityHeaders(spec.identity),
+    };
+    const ifMatch = ifMatchHeader(spec.ifMatch);
+    if (ifMatch) headers["If-Match"] = ifMatch;
+
+    let body: string | undefined;
+    if (spec.body !== undefined) {
+      headers["content-type"] = "application/json";
+      body = JSON.stringify(spec.body);
+    }
+
+    const init: RequestInit = { method: spec.method, headers };
+    if (body !== undefined) init.body = body;
+
+    let response: Response;
+    try {
+      response = await fetchImpl(`${baseUrl}${spec.path}`, init);
+    } catch (error) {
+      return fail("internal", `kanban-core request failed: ${errorMessage(error)}`);
+    }
+    if (response.ok) return readSuccess<T>(response);
+    return readFailure(response);
+  }
+
+  return {
+    resolveProject(remoteUrl: string): Promise<KanbanCoreResult<KanbanCoreResolveProjectResult>> {
+      return request({ method: "POST", path: "/projects/resolve", body: { remoteUrl } });
+    },
+
+    listBoards(): Promise<KanbanCoreResult<KanbanCoreBoardList>> {
+      return request({ method: "GET", path: "/boards" });
+    },
+
+    createBoard(body: KanbanCoreCreateBoardRequest): Promise<KanbanCoreResult<KanbanCoreBoardCreated>> {
+      return request({ method: "POST", path: "/boards", body });
+    },
+
+    getBoard(boardId: string, identity?: KanbanCoreReadIdentity): Promise<KanbanCoreResult<KanbanCoreBoardOverview>> {
+      return request({ method: "GET", path: `/boards/${encoded(boardId)}`, identity });
+    },
+
+    searchCards(
+      boardId: string,
+      params: KanbanCoreSearchParams,
+      identity?: KanbanCoreReadIdentity,
+    ): Promise<KanbanCoreResult<KanbanCoreSearchResult>> {
+      return request({
+        method: "GET",
+        path: `/boards/${encoded(boardId)}/cards${queryString(params)}`,
+        identity,
+      });
+    },
+
+    getCard(
+      boardId: string,
+      cardRef: string,
+      identity?: KanbanCoreReadIdentity,
+    ): Promise<KanbanCoreResult<KanbanCoreCardRead>> {
+      return request({
+        method: "GET",
+        path: `/boards/${encoded(boardId)}/cards/${encoded(cardRef)}`,
+        identity,
+      });
+    },
+
+    createCard(
+      boardId: string,
+      body: KanbanCoreCreateCardRequest,
+      options?: KanbanCoreRequestOptions,
+    ): Promise<KanbanCoreResult<KanbanCoreCardMutation>> {
+      return request({
+        method: "POST",
+        path: `/boards/${encoded(boardId)}/cards`,
+        body,
+        ifMatch: options?.ifMatch,
+      });
+    },
+
+    updateCard(
+      boardId: string,
+      cardRef: string,
+      body: KanbanCoreUpdateCardRequest,
+      options?: KanbanCoreRequestOptions,
+    ): Promise<KanbanCoreResult<KanbanCoreCardMutation>> {
+      return request({
+        method: "PATCH",
+        path: `/boards/${encoded(boardId)}/cards/${encoded(cardRef)}`,
+        body,
+        ifMatch: options?.ifMatch,
+      });
+    },
+
+    updateCurrentCard(
+      boardId: string,
+      body: KanbanCoreUpdateCardRequest,
+      options?: KanbanCoreRequestOptions,
+    ): Promise<KanbanCoreResult<KanbanCoreCardMutation>> {
+      return request({
+        method: "PATCH",
+        path: `/boards/${encoded(boardId)}/current-card`,
+        body,
+        ifMatch: options?.ifMatch,
+      });
+    },
+
+    commentOnCard(
+      boardId: string,
+      cardRef: string,
+      body: KanbanCoreCommentRequest,
+      options?: KanbanCoreRequestOptions,
+    ): Promise<KanbanCoreResult<KanbanCoreCommentResult>> {
+      return request({
+        method: "POST",
+        path: `/boards/${encoded(boardId)}/cards/${encoded(cardRef)}/comments`,
+        body,
+        ifMatch: options?.ifMatch,
+      });
+    },
+
+    commentOnCurrentCard(
+      boardId: string,
+      body: KanbanCoreCommentRequest,
+      options?: KanbanCoreRequestOptions,
+    ): Promise<KanbanCoreResult<KanbanCoreCommentResult>> {
+      return request({
+        method: "POST",
+        path: `/boards/${encoded(boardId)}/current-card/comments`,
+        body,
+        ifMatch: options?.ifMatch,
+      });
+    },
+
+    linkCard(
+      boardId: string,
+      cardRef: string,
+      body: KanbanCoreLinkCardRequest,
+      options?: KanbanCoreRequestOptions,
+    ): Promise<KanbanCoreResult<KanbanCoreCardMutation>> {
+      return request({
+        method: "POST",
+        path: `/boards/${encoded(boardId)}/cards/${encoded(cardRef)}/link`,
+        body,
+        ifMatch: options?.ifMatch,
+      });
+    },
+
+    unlinkCard(
+      boardId: string,
+      cardRef: string,
+      body?: KanbanCoreUnlinkCardRequest,
+      options?: KanbanCoreRequestOptions,
+    ): Promise<KanbanCoreResult<KanbanCoreCardMutation>> {
+      const spec: RequestSpec = {
+        method: "POST",
+        path: `/boards/${encoded(boardId)}/cards/${encoded(cardRef)}/unlink`,
+        ifMatch: options?.ifMatch,
+      };
+      if (body !== undefined) spec.body = body;
+      return request(spec);
+    },
+
+    importBoard(body: unknown): Promise<KanbanCoreResult<KanbanCoreBoardCreated>> {
+      return request({ method: "POST", path: "/boards/import", body });
+    },
+  };
+}

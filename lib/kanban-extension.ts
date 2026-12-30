@@ -1,4 +1,6 @@
 import type { ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent";
+import { isKanbanCoreEnabled, readKanbanCoreConfig } from "./kanban-core-config";
+import { executeKanbanCoreToolRequest } from "./kanban-core-tool";
 import { cardForSession, kanbanBoardNotice, KANBAN_DELEGATED_NOTICE_TEMPLATE, kanbanNoticeValues, renderKanbanNoticeTemplate } from "./kanban-shared";
 import { executeKanbanToolRequest, readBoard } from "./kanban-store";
 import { readSessionDelegatedFrom } from "./session-reader";
@@ -472,10 +474,15 @@ export function createKanbanExtension(options?: KanbanNoticeOptions): InlineExte
             return toolResult({ ok: false, code: "read-only", error: "This session is read-only. Use kanban read or search; switch to a write-capable session or subagent profile to create, update or comment on tasks." });
           }
           const sessionId = ctx.sessionManager.getSessionId();
-          const result = await executeKanbanToolRequest(ctx.cwd, {
-            sessionId,
-            sessionTitle: ctx.sessionManager.getSessionName() ?? sessionId,
-          }, parsed.request, signal);
+          const result = isKanbanCoreEnabled()
+            ? await executeKanbanCoreToolRequest(ctx.cwd, {
+              sessionId,
+              sessionTitle: ctx.sessionManager.getSessionName() ?? sessionId,
+            }, parsed.request, { config: readKanbanCoreConfig()! }, signal)
+            : await executeKanbanToolRequest(ctx.cwd, {
+              sessionId,
+              sessionTitle: ctx.sessionManager.getSessionName() ?? sessionId,
+            }, parsed.request, signal);
           // A claim or lane change is news now, not at the next user turn: a long
           // autonomous run must hear its runway before it keeps working.
           if (result.ok && (result.action === "create" || result.action === "update") && result.card.sessionId === sessionId) {
