@@ -3,6 +3,7 @@ import { KANBAN_COMMENT_MAX, KANBAN_LANE_INSTRUCTIONS_MAX, KANBAN_NOTICE_TEMPLAT
 import { KANBAN_PREFIX_MAX, type KanbanBoardResponse, type KanbanRequest } from "@/lib/kanban-types";
 import { isKanbanCoreEnabled } from "@/lib/kanban-core-config";
 import { readKanbanCoreBoard, readKanbanCoreRevision } from "@/lib/kanban-core-board";
+import { applyKanbanCoreMutation } from "@/lib/kanban-core-mutations";
 import {
   applyMutation,
   getBoardRevision,
@@ -234,7 +235,6 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   if (!isApiRequestAllowed(req)) return refusal(403, "request-denied", "Untrusted API request");
   if (!hasJsonContentType(req)) return refusal(415, "content-type", "Content-Type must be application/json");
-  if (isKanbanCoreEnabled()) return refusal(400, "refused", "Board screen writes to kanban-core are not wired yet");
   let body: unknown;
   try {
     body = await req.json();
@@ -255,5 +255,7 @@ export async function POST(req: Request) {
   }
   // The store re-checks the folder and, for an action that links a session,
   // that the session exists (404), then prunes dead links from the result.
-  return boardResponse(await applyMutation(valid.cwd, action));
+  return boardResponse(await (isKanbanCoreEnabled()
+    ? applyKanbanCoreMutation(valid.cwd, action)
+    : applyMutation(valid.cwd, action)));
 }

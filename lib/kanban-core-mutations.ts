@@ -1,0 +1,255 @@
+import { getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { readKanbanCoreConfig, type KanbanCoreConfig } from "./kanban-core-config";
+import {
+  createKanbanCoreClient,
+  type KanbanCoreCreateCardRequest,
+  type KanbanCoreFailure,
+  type KanbanCoreLinkCardRequest,
+  type KanbanCoreUpdateCardRequest,
+} from "./kanban-core-client";
+import { createKanbanCoreProjectResolver, type KanbanCoreProjectResolver } from "./kanban-core-project";
+import { readKanbanCoreBoard } from "./kanban-core-board";
+import type { KanbanRequest } from "./kanban-types";
+import type { KanbanBoardResult, KanbanFailure, KanbanFailureCode } from "./kanban-store";
+
+type GitRunner = (cwd: string, args: string[]) => Promise<string>;
+type KanbanCoreClient = ReturnType<typeof createKanbanCoreClient>;
+type BoardFailureCode = KanbanFailureCode | "invalid-request";
+
+const NOT_CONFIGURED_ERROR = "kanban-core is not configured: KANBAN_CORE_API_KEY is missing";
+const ADVANCE_REFUSED_ERROR = "The board's rules refuse \"advance-card\" here";
+const CREATE_FOR_SESSION_REFUSED_ERROR = "The board's rules refuse \"create-card-for-session\" here";
+
+const UNSUPPORTED_ACTIONS: ReadonlySet<KanbanRequest["action"]> = new Set<KanbanRequest["action"]>([
+  "delete-card",
+  "add-lane",
+  "rename-lane",
+  "edit-lane",
+  "move-lane",
+  "reorder-lane",
+  "delete-lane",
+  "set-card-prefix",
+  "set-notice",
+  "delete-comment",
+]);
+
+export interface KanbanCoreMutationDeps {
+  config?: KanbanCoreConfig;
+  client?: KanbanCoreClient;
+  resolver?: KanbanCoreProjectResolver;
+  deviceId?: string;
+  runGit?: GitRunner;
+}
+
+interface MutationRuntime {
+  apiKey: string;
+  config?: KanbanCoreConfig;
+  client: KanbanCoreClient;
+  resolver: KanbanCoreProjectResolver;
+}
+
+type CoreWriteResult = { ok: true } | KanbanFailure;
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function redact(text: string, apiKey: string): string {
+  return apiKey ? text.split(apiKey).join("[redacted]") : text;
+}
+
+function mapFailureCode(code: string): BoardFailureCode {
+  switch (code) {
+    case "invalid-request":
+    case "session-missing":
+    case "refused":
+    case "locked":
+    case "internal":
+      return code;
+    default:
+      return "refused";
+  }
+}
+
+function failureFromCore(failure: KanbanCoreFailure, apiKey: string): KanbanFailure {
+  return {
+    ok: false,
+    code: mapFailureCode(failure.code) as KanbanFailureCode,
+    error: redact(failure.error, apiKey),
+  };
+}
+
+function mutationFailure(code: KanbanFailureCode, error: string, apiKey: string): KanbanFailure {
+  return { ok: false, code, error: redact(error, apiKey) };
+}
+
+function internalFailure(error: unknown, apiKey: string): KanbanFailure {
+  return { ok: false, code: "internal", error: redact(errorMessage(error), apiKey) };
+}
+
+function createRuntime(deps: KanbanCoreMutationDeps): { ok: true; runtime: MutationRuntime } | KanbanFailure {
+  const config = deps.config ?? readKanbanCoreConfig();
+  let client: KanbanCoreClient;
+  if (deps.client) {
+    client = deps.client;
+  } else if (config) {
+    client = createKanbanCoreClient(config);
+  } else {
+    return { ok: false, code: "internal", error: NOT_CONFIGURED_ERROR };
+  }
+  const resolver = deps.resolver ?? createKanbanCoreProjectResolver(client, deps.runGit ? { runGit: deps.runGit } : {});
+  return { ok: true, runtime: { apiKey: config?.apiKey ?? "", client, resolver, ...(config ? { config } : {}) } };
+}
+
+async function resolveDeviceId(
+  deps: KanbanCoreMutationDeps,
+  apiKey: string,
+): Promise<{ ok: true; deviceId: string } | KanbanFailure> {
+  if (deps.deviceId !== undefined) {
+    const deviceId = deps.deviceId.trim();
+    if (!deviceId) return mutationFailure("internal", "kanban-core deviceId is blank.", apiKey);
+    return { ok: true, deviceId };
+  }
+  try {
+    const agentDir = getAgentDir();
+    const settingsManager = SettingsManager.create(agentDir, agentDir);
+    const deviceId = settingsManager.getOrCreateDeviceId().trim();
+    await settingsManager.flush();
+    if (!deviceId) return mutationFailure("internal", "The pi install device id is blank.", apiKey);
+    return { ok: true, deviceId };
+  } catch (error) {
+    return mutationFailure("internal", `Could not read the pi install device id: ${errorMessage(error)}`, apiKey);
+  }
+}
+
+function unsupportedFailure(action: string): KanbanFailure {
+  return { ok: false, code: "refused", error: `${action} is not available with kanban-core yet` };
+}
+
+function isUnsupportedAction(action: KanbanRequest): boolean {
+  return UNSUPPORTED_ACTIONS.has(action.action);
+}
+
+async function applyCoreMutation(
+  runtime: MutationRuntime,
+  boardId: string,
+  action: KanbanRequest,
+  deps: KanbanCoreMutationDeps,
+): Promise<CoreWriteResult> {
+  switch (action.action) {
+    case "add-card": {
+      const body: KanbanCoreCreateCardRequest = {
+        title: action.title,
+        ...(action.description === undefined ? {} : { description: action.description }),
+        laneId: action.laneId,
+      };
+      if (action.sessionId) {
+        const device = await resolveDeviceId(deps, runtime.apiKey);
+        if (!device.ok) return device;
+        body.sessionId = action.sessionId;
+        if (action.sessionTitle !== null && action.sessionTitle !== undefined) {
+          body.sessionTitle = action.sessionTitle.trim() || action.sessionId;
+        }
+        body.deviceId = device.deviceId;
+      }
+      const result = await runtime.client.createCard(boardId, body);
+      return result.ok ? { ok: true } : failureFromCore(result, runtime.apiKey);
+    }
+    case "edit-card": {
+      const body: KanbanCoreUpdateCardRequest = {
+        ...(action.title === undefined ? {} : { title: action.title }),
+        ...(action.description === undefined ? {} : { description: action.description }),
+      };
+      const result = await runtime.client.updateCard(boardId, action.cardId, body);
+      return result.ok ? { ok: true } : failureFromCore(result, runtime.apiKey);
+    }
+    case "move-card": {
+      const result = await runtime.client.updateCard(boardId, action.cardId, { laneId: action.laneId });
+      return result.ok ? { ok: true } : failureFromCore(result, runtime.apiKey);
+    }
+    case "advance-card": {
+      const overview = await runtime.client.getBoard(boardId);
+      if (!overview.ok) return failureFromCore(overview, runtime.apiKey);
+      const read = await runtime.client.getCard(boardId, action.cardId);
+      if (!read.ok) return failureFromCore(read, runtime.apiKey);
+      const lanes = overview.data.lanes;
+      const index = lanes.findIndex((lane) => lane.id === read.data.card.laneId);
+      const next = index >= 0 ? lanes[index + 1] : undefined;
+      if (!next) return { ok: false, code: "refused", error: ADVANCE_REFUSED_ERROR };
+      const result = await runtime.client.updateCard(boardId, action.cardId, { laneId: next.id });
+      return result.ok ? { ok: true } : failureFromCore(result, runtime.apiKey);
+    }
+    case "link-session": {
+      const device = await resolveDeviceId(deps, runtime.apiKey);
+      if (!device.ok) return device;
+      const body: KanbanCoreLinkCardRequest = {
+        deviceId: device.deviceId,
+        sessionId: action.sessionId,
+        sessionTitle: action.sessionTitle.trim() || action.sessionId,
+      };
+      const result = await runtime.client.linkCard(boardId, action.cardId, body);
+      return result.ok ? { ok: true } : failureFromCore(result, runtime.apiKey);
+    }
+    case "unlink-session": {
+      const result = await runtime.client.unlinkCard(boardId, action.cardId);
+      return result.ok ? { ok: true } : failureFromCore(result, runtime.apiKey);
+    }
+    case "create-card-for-session": {
+      const device = await resolveDeviceId(deps, runtime.apiKey);
+      if (!device.ok) return device;
+      let laneId = action.laneId !== null && action.laneId.trim() ? action.laneId : null;
+      if (laneId === null) {
+        const overview = await runtime.client.getBoard(boardId);
+        if (!overview.ok) return failureFromCore(overview, runtime.apiKey);
+        laneId = overview.data.lanes.find((lane) => !lane.fixed)?.id ?? null;
+        if (laneId === null) return { ok: false, code: "refused", error: CREATE_FOR_SESSION_REFUSED_ERROR };
+      }
+      const trimmedTitle = action.sessionTitle.trim();
+      const body: KanbanCoreCreateCardRequest = {
+        title: trimmedTitle || action.sessionId,
+        laneId,
+        deviceId: device.deviceId,
+        sessionId: action.sessionId,
+        sessionTitle: trimmedTitle ? action.sessionTitle : action.sessionId,
+      };
+      const result = await runtime.client.createCard(boardId, body);
+      return result.ok ? { ok: true } : failureFromCore(result, runtime.apiKey);
+    }
+    case "add-comment": {
+      const device = await resolveDeviceId(deps, runtime.apiKey);
+      if (!device.ok) return device;
+      const result = await runtime.client.commentOnCard(boardId, action.cardId, {
+        body: action.body,
+        deviceId: device.deviceId,
+      });
+      return result.ok ? { ok: true } : failureFromCore(result, runtime.apiKey);
+    }
+    default:
+      return unsupportedFailure(action.action);
+  }
+}
+
+export async function applyKanbanCoreMutation(
+  cwd: string,
+  action: KanbanRequest,
+  deps: KanbanCoreMutationDeps = {},
+): Promise<KanbanBoardResult> {
+  if (isUnsupportedAction(action)) return unsupportedFailure(action.action);
+  const runtimeResult = createRuntime(deps);
+  if (!runtimeResult.ok) return runtimeResult;
+  const { runtime } = runtimeResult;
+  try {
+    const resolved = await runtime.resolver.boardForCwd(cwd, { create: true });
+    if (!resolved.ok) return failureFromCore(resolved, runtime.apiKey);
+    const written = await applyCoreMutation(runtime, resolved.data.boardId, action, deps);
+    if (!written.ok) return written;
+    return await readKanbanCoreBoard(cwd, { creating: false }, {
+      ...(runtime.config ? { config: runtime.config } : {}),
+      client: runtime.client,
+      resolver: runtime.resolver,
+      ...(deps.runGit ? { runGit: deps.runGit } : {}),
+    });
+  } catch (error) {
+    return internalFailure(error, runtime.apiKey);
+  }
+}
