@@ -20,8 +20,6 @@ import { KanbanCardKeyChip } from "./KanbanCardKeyChip";
 import {
   kanbanAddCard,
   kanbanAddCardComment,
-  kanbanDeleteCardComment,
-  kanbanDeleteCard,
   kanbanLinkCard,
   kanbanMoveCard,
   kanbanUnlinkCard,
@@ -158,24 +156,14 @@ function CaretIcon() {
   );
 }
 
-function TrashIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" />
-    </svg>
-  );
-}
-
 function CommentEntry({
   comment,
   sessions,
   onOpenSession,
-  onDelete,
 }: {
   comment: KanbanComment;
   sessions: SessionInfo[];
   onOpenSession(sessionId: string, title: string): void;
-  onDelete(commentId: string): void;
 }) {
   const { t } = useI18n();
   const agent = comment.author === "agent";
@@ -234,31 +222,6 @@ function CommentEntry({
         <span style={{ fontSize: 10.5, color: "var(--text-dim)", flexShrink: 0 }}>
           {relativeTime(comment.createdAt)}
         </span>
-        <span style={{ flex: 1 }} />
-        {!agent && (
-          <button
-            type="button"
-            onClick={() => onDelete(comment.id)}
-            title={t("kanban.detailCommentDelete")}
-            aria-label={t("kanban.detailCommentDelete")}
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              width: 20,
-              height: 20,
-              padding: 0,
-              background: "none",
-              border: "none",
-              borderRadius: 4,
-              color: "var(--text-dim)",
-              cursor: "pointer",
-              flexShrink: 0,
-            }}
-          >
-            <TrashIcon />
-          </button>
-        )}
       </div>
       <div style={{ fontSize: 12, lineHeight: 1.5, color: "var(--text)" }}>
         {/* A note is typed, not typeset: every line ending stays a line, as
@@ -510,7 +473,7 @@ export function KanbanCardDetail(props: KanbanCardDetailProps) {
   // so a note the agent writes appears without a reload.
   const comments = useKanbanCardComments(projectDir, cardId);
   // The card's history, derived by the server from every board write: read the
-  // same way, paged backwards, and rendered in the same list as the notes.
+  // same way, newest page only, and rendered in the same list as the notes.
   const activity = useKanbanCardActivity(projectDir, cardId);
   // One story, one scroll: comments are the authored entries, activity the
   // motions between them. Stable sort on the timestamps the server stamped.
@@ -680,41 +643,6 @@ export function KanbanCardDetail(props: KanbanCardDetailProps) {
             <KanbanCardKeyChip cardKey={kanbanCardKey(board, card)} variant="detail" />
           )}
           <span style={{ flex: 1 }} />
-          {!draft && card && (
-            <button
-              type="button"
-              onClick={() => {
-                kanbanDeleteCard(projectDir, card.id);
-                onCardDeleted();
-              }}
-              title={t("kanban.detailDelete")}
-              aria-label={t("kanban.detailDelete")}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                width: 26,
-                height: 26,
-                padding: 0,
-                background: "none",
-                border: "1px solid transparent",
-                borderRadius: 6,
-                color: "var(--text-dim)",
-                cursor: "pointer",
-                flexShrink: 0,
-              }}
-              onMouseEnter={(event) => {
-                event.currentTarget.style.color = "#e5484d";
-                event.currentTarget.style.borderColor = "color-mix(in srgb, #e5484d 40%, transparent)";
-              }}
-              onMouseLeave={(event) => {
-                event.currentTarget.style.color = "var(--text-dim)";
-                event.currentTarget.style.borderColor = "transparent";
-              }}
-            >
-              <TrashIcon />
-            </button>
-          )}
         </div>
 
         {/* The title: borderless, the way a document reads. */}
@@ -1016,18 +944,6 @@ export function KanbanCardDetail(props: KanbanCardDetailProps) {
                     aria-hidden="true"
                     style={{ position: "absolute", left: 7, top: 6, bottom: 6, width: 1, background: "var(--border)" }}
                   />
-                  {activity.hasMore && (
-                    <li style={{ listStyle: "none", paddingLeft: 24 }}>
-                      <button
-                        type="button"
-                        onClick={activity.loadOlder}
-                        disabled={activity.loadingOlder}
-                        style={{ ...SEGMENT_BASE, padding: "1px 0", fontSize: 10.5, color: "var(--text-dim)" }}
-                      >
-                        {activity.loadingOlder ? t("kanban.activityLoadingOlder") : t("kanban.activityLoadOlder")}
-                      </button>
-                    </li>
-                  )}
                   {timeline.map((item, index) =>
                     item.kind === "comment" ? (
                       <CommentEntry
@@ -1035,7 +951,6 @@ export function KanbanCardDetail(props: KanbanCardDetailProps) {
                         comment={item.comment}
                         sessions={sessions}
                         onOpenSession={onOpenSession}
-                        onDelete={(commentId) => card && kanbanDeleteCardComment(projectDir, card.id, commentId)}
                       />
                     ) : (
                       <ActivityRow

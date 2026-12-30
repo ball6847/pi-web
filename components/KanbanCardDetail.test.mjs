@@ -52,8 +52,8 @@ function setup(options = {}) {
     useI18n: () => ({ t: (key, params) => (params && params.lane !== undefined ? `${key}:${params.lane}` : key) }),
     useKanbanBoard: () => board,
     useKanbanCardComments: () => ({ status: "ready", comments: options.comments ?? [], total: (options.comments ?? []).length }),
-    // The activity journal (another feature's route): an empty, ready page.
-    useKanbanCardActivity: () => ({ activity: [], total: 0, status: "ready", hasMore: false, loadingOlder: false, loadOlder: noop }),
+    // The activity journal (another feature's route): an empty, ready page by default.
+    useKanbanCardActivity: () => options.activity ?? ({ activity: [], total: 0, status: "ready", hasMore: false, loadingOlder: false, loadOlder: noop }),
     kanbanCardKey,
     canRestInLane,
     kanbanSessionOptions,
@@ -160,7 +160,6 @@ function byline(ui, comment, options = {}) {
     comment,
     sessions: options.sessions ?? [session],
     onOpenSession: options.onOpenSession ?? noop,
-    onDelete: noop,
   });
 }
 
@@ -331,7 +330,7 @@ test("a missing source session is plain muted text with the stored id", (t) => {
   noTitle.unmount();
 });
 
-test("a browser note stays plain You with no session link", (t) => {
+test("a browser note stays plain You with no session link and no delete control", (t) => {
   const ui = setup();
   t.after(() => ui.cleanup());
   const view = byline(ui, agentComment({ author: "user", sessionId: null, sessionTitle: null }), { sessions: [] });
@@ -339,7 +338,35 @@ test("a browser note stays plain You with no session link", (t) => {
 
   assert.equal(sessionLink(view), null);
   assert.ok(all(view.result, (node) => node.type === "span" && node.props.children?.[0] === "kanban.detailCommentYou")[0]);
-  assert.equal(all(view.result, (node) => node.type === "button" && node.props.title === "kanban.detailCommentDelete").length, 1, "a browser note keeps its delete button");
+  assert.equal(all(view.result, (node) => node.type === "button" && node.props.title === "kanban.detailCommentDelete").length, 0, "comment delete is hidden");
+});
+
+test("the detail tab hides card delete and paged activity controls", (t) => {
+  const ui = setup({
+    activity: {
+      activity: [
+        { id: "a1", cardId: "card-1", kind: "created", from: null, to: "Todo", actorSessionId: null, actorSessionTitle: null, createdAt: 0 },
+      ],
+      total: 10,
+      status: "ready",
+      hasMore: true,
+      loadingOlder: false,
+      loadOlder: noop,
+    },
+  });
+  t.after(() => ui.cleanup());
+  const view = ui.render(boardOf([card("lane-todo")]));
+
+  assert.equal(
+    all(view.result, (node) => node.type === "button" && (node.props.title === "kanban.detailDelete" || node.props["aria-label"] === "kanban.detailDelete")).length,
+    0,
+    "card delete is hidden",
+  );
+  assert.equal(
+    all(view.result, (node) => node.type === "button" && (node.props.children === "kanban.activityLoadOlder" || node.props.children === "kanban.activityLoadingOlder")).length,
+    0,
+    "activity paging is hidden",
+  );
 });
 
 test("every authored body in the tab keeps its line breaks, notes included", () => {

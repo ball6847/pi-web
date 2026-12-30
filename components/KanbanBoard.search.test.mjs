@@ -7,7 +7,7 @@ const jiti = createJiti(import.meta.url, { jsx: { runtime: "automatic" }, tsconf
 const React = await jiti.import("react");
 const { renderToStaticMarkup } = await jiti.import("react-dom/server");
 const { I18nProvider } = await jiti.import("@/hooks/useI18n");
-const { KanbanBoard, KanbanBoardView, LaneColumn, ConfigLaneRow } = await jiti.import("./KanbanBoard.tsx");
+const { KanbanBoard, KanbanBoardView, LaneColumn } = await jiti.import("./KanbanBoard.tsx");
 const { KanbanSearchField } = await jiti.import("./KanbanSearch.tsx");
 const { searchKanbanBoard } = await jiti.import("@/lib/kanban-search");
 const h = React.createElement;
@@ -21,7 +21,7 @@ test("board projects matches/counts with all lanes and safe highlighted late des
   const html = render(KanbanBoardView, props);
   assert.match(html, /data-kanban-search/);
   assert.match(html, /aria-label="Filter cards"/);
-  assert.ok(html.indexOf("data-kanban-search") < html.indexOf('aria-label="Configure lanes"'));
+  assert.doesNotMatch(html, /aria-label="Configure lanes"/);
   assert.match(html, /data-kanban-board-summary[^>]*>2 of 3 cards/);
   assert.deepEqual([...html.matchAll(/data-kanban-lane="([^"]+)"/g)].map(m => m[1]), ["a", "b", "empty"]);
   assert.deepEqual([...html.matchAll(/data-kanban-card="([^"]+)"/g)].map(m => m[1]), ["1", "2"]);
@@ -29,7 +29,7 @@ test("board projects matches/counts with all lanes and safe highlighted late des
   assert.match(html, /<mark[^>]*>AUTH<\/mark>/);
   assert.match(html, /<mark[^>]*>auth<\/mark>/);
   assert.doesNotMatch(html, /prefix prefix prefix prefix prefix prefix prefix prefix prefix prefix prefix prefix prefix prefix prefix prefix prefix prefix prefix prefix/);
-  assert.match(html, /Clear the filter to drag or reorder cards/);
+  assert.doesNotMatch(html, /Clear the filter to drag or reorder cards/);
 });
 
 test("board and lane empty states differ; whitespace keeps clear action without filtering", () => {
@@ -54,24 +54,11 @@ test("an active edit remains in its lane without counting as a match; mobile off
   assert.match(empty, /Show matches in Backlog/);
 });
 
-test("filtering leaves configuration reorder available but hidden cards still prevent lane removal", () => {
-  for (const lane of [board.lanes[1], board.lanes[0]]) {
-    const html = render(ConfigLaneRow, { lane, index: lane.fixed ? 0 : 1, count: 2, filtering: true, dragged: false, onGripPointerDown: noop, onMoveUp: noop, onMoveDown: noop, onRename: noop, onDelete: noop });
-    assert.doesNotMatch(html, /aria-disabled="true"|Clear the filter/);
-    for (const label of ["Move up", "Move down", "Remove lane"]) {
-      const button = [...html.matchAll(/<button\b[^>]*>/g)].find(([tag]) => tag.includes(`aria-label="${label}`));
-      assert.ok(button, label);
-      if (lane.fixed || label === "Remove lane") assert.match(button[0], /disabled=""/);
-      else assert.doesNotMatch(button[0], /disabled=""/);
-    }
-  }
-});
-
 test("loading retains the search/header frame without inviting typing into an about-to-remount field", () => {
   const html = render(KanbanBoard, { ...props, board: null });
   assert.match(html, /class="kanban-board-header"/);
   assert.match(html, /data-kanban-search[^>]*disabled=""/);
-  assert.match(html, /aria-label="Configure lanes"/);
+  assert.doesNotMatch(html, /aria-label="Configure lanes"/);
 });
 
 test("HTML-looking title and description remain escaped text, never live elements", () => {
