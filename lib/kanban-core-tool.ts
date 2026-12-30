@@ -1,5 +1,5 @@
-import { getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { KanbanCoreConfig } from "./kanban-core-config";
+import { resolveKanbanCoreDeviceId } from "./kanban-core-device";
 import {
   createKanbanCoreClient,
   type KanbanCoreActivityLine,
@@ -73,21 +73,9 @@ function mapCoreFailure(failure: KanbanCoreFailure, apiKey: string): KanbanToolF
 }
 
 async function resolveDeviceId(deps: KanbanCoreToolDeps): Promise<{ ok: true; deviceId: string } | KanbanToolFailure> {
-  if (deps.deviceId !== undefined) {
-    const deviceId = deps.deviceId.trim();
-    if (!deviceId) return toolFailure("internal", "kanban-core deviceId is blank.", deps.config.apiKey);
-    return { ok: true, deviceId };
-  }
-  try {
-    const agentDir = getAgentDir();
-    const settingsManager = SettingsManager.create(agentDir, agentDir);
-    const deviceId = settingsManager.getOrCreateDeviceId().trim();
-    await settingsManager.flush();
-    if (!deviceId) return toolFailure("internal", "The pi install device id is blank.", deps.config.apiKey);
-    return { ok: true, deviceId };
-  } catch (error) {
-    return toolFailure("internal", `Could not read the pi install device id: ${errorMessage(error)}`, deps.config.apiKey);
-  }
+  const resolved = await resolveKanbanCoreDeviceId(deps.deviceId);
+  if (!resolved.ok) return toolFailure("internal", resolved.error, deps.config.apiKey);
+  return resolved;
 }
 
 function cardData(card: KanbanCoreCard): CardData {

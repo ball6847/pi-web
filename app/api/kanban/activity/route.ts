@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { KANBAN_ACTIVITY_PAGE_LIMIT, type KanbanActivityResponse } from "@/lib/kanban-types";
+import { isKanbanCoreEnabled } from "@/lib/kanban-core-config";
+import { readKanbanCoreCardActivity } from "@/lib/kanban-core-board";
 import { readCardActivityFor, validateKanbanCwd, type KanbanFailure, type KanbanFailureCode } from "@/lib/kanban-store";
 import { isApiRequestAllowed } from "@/lib/request-security";
 
@@ -17,7 +19,8 @@ import { isApiRequestAllowed } from "@/lib/request-security";
 //
 // The typed refusals are the board's own (400/403/423/500, `{ error, code }`).
 
-const STATUS: Record<KanbanFailureCode, number> = {
+const STATUS: Record<KanbanFailureCode | "invalid-request", number> = {
+  "invalid-request": 400,
   "cwd-invalid": 400,
   "cwd-not-directory": 400,
   "cwd-denied": 403,
@@ -49,6 +52,16 @@ export async function GET(req: Request) {
       { error: `cardId must be a non-empty string of at most ${MAX_ID} characters`, code: "invalid-request" },
       { status: 400 },
     );
+  }
+  if (isKanbanCoreEnabled()) {
+    const result = await readKanbanCoreCardActivity(valid.cwd, cardId);
+    if (!result.ok) return failureResponse(result);
+    return NextResponse.json({
+      cardId,
+      activity: result.activity,
+      total: result.total,
+      revision: result.revision,
+    } satisfies KanbanActivityResponse);
   }
   // The cursor is an activity id, never an offset: a concurrent write must not
   // shift the page. Anything malformed reads the newest page instead.

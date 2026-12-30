@@ -1,5 +1,6 @@
 import type { ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { isKanbanCoreEnabled, readKanbanCoreConfig } from "./kanban-core-config";
+import { readKanbanCoreNoticeBoard } from "./kanban-core-board";
 import { executeKanbanCoreToolRequest } from "./kanban-core-tool";
 import { cardForSession, kanbanBoardNotice, KANBAN_DELEGATED_NOTICE_TEMPLATE, kanbanNoticeValues, renderKanbanNoticeTemplate } from "./kanban-shared";
 import { executeKanbanToolRequest, readBoard } from "./kanban-store";
@@ -309,10 +310,16 @@ async function noticeCard(snapshot: Awaited<ReturnType<typeof readBoard>>, sessi
   if (!snapshot.ok) return { card: null, delegated: false };
   const own = cardForSession(snapshot.board, sessionId);
   if (own) return { card: own, delegated: false };
+  if (isKanbanCoreEnabled()) return { card: null, delegated: false };
   const delegatedFrom = await readSessionDelegatedFrom(sessionId);
   if (!delegatedFrom) return { card: null, delegated: false };
   const delegated = cardForSession(snapshot.board, delegatedFrom);
   return { card: delegated, delegated: delegated !== null };
+}
+
+async function readNoticeBoard(ctx: ExtensionContext): Promise<Awaited<ReturnType<typeof readBoard>>> {
+  if (!isKanbanCoreEnabled()) return readBoard(ctx.cwd, { create: false });
+  return readKanbanCoreNoticeBoard(ctx.cwd, { sessionId: ctx.sessionManager.getSessionId() });
 }
 
 async function noticeForSession(
@@ -320,7 +327,7 @@ async function noticeForSession(
   memory: NoticeMemory,
   delegatedCard: boolean,
 ) {
-  const snapshot = await readBoard(ctx.cwd, { create: false });
+  const snapshot = await readNoticeBoard(ctx);
   if (!snapshot.ok) return undefined;
   const sessionId = ctx.sessionManager.getSessionId();
   const context = contextEntries(ctx);

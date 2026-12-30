@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { KANBAN_COMMENT_PAGE_LIMIT } from "@/lib/kanban-tool-limits";
+import { isKanbanCoreEnabled } from "@/lib/kanban-core-config";
+import { readKanbanCoreCardComments } from "@/lib/kanban-core-board";
 import type { KanbanCommentsResponse } from "@/lib/kanban-types";
 import { readCardCommentsFor, validateKanbanCwd, type KanbanFailure, type KanbanFailureCode } from "@/lib/kanban-store";
 import { isApiRequestAllowed } from "@/lib/request-security";
@@ -17,7 +19,8 @@ import { isApiRequestAllowed } from "@/lib/request-security";
 //
 // The typed refusals are the board's own (400/403/423/500, `{ error, code }`).
 
-const STATUS: Record<KanbanFailureCode, number> = {
+const STATUS: Record<KanbanFailureCode | "invalid-request", number> = {
+  "invalid-request": 400,
   "cwd-invalid": 400,
   "cwd-not-directory": 400,
   "cwd-denied": 403,
@@ -50,7 +53,9 @@ export async function GET(req: Request) {
       { status: 400 },
     );
   }
-  const result = await readCardCommentsFor(valid.cwd, cardId, KANBAN_COMMENT_PAGE_LIMIT);
+  const result = isKanbanCoreEnabled()
+    ? await readKanbanCoreCardComments(valid.cwd, cardId)
+    : await readCardCommentsFor(valid.cwd, cardId, KANBAN_COMMENT_PAGE_LIMIT);
   if (!result.ok) return failureResponse(result);
   return NextResponse.json({
     cardId,
