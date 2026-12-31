@@ -103,7 +103,15 @@ function overviewBody(state) {
   };
 }
 
-function searchBody(state) {
+function searchBody(state, url) {
+  const limitParam = url?.searchParams.get("limit");
+  const limit = limitParam === null || limitParam === undefined ? state.cards.length : Number(limitParam);
+  const afterCardId = url?.searchParams.get("afterCardId") ?? null;
+  const cursorIndex = afterCardId === null ? -1 : state.cards.findIndex((card) => card.id === afterCardId);
+  const start = cursorIndex >= 0 ? cursorIndex + 1 : 0;
+  const pageCards = state.cards.slice(start, start + limit);
+  const hasMore = start + pageCards.length < state.cards.length;
+  const nextCursor = hasMore && pageCards.length > 0 ? pageCards[pageCards.length - 1].id : null;
   return {
     ok: true,
     action: "search",
@@ -113,7 +121,7 @@ function searchBody(state) {
       name: lane.name,
       cardCount: state.cards.filter((card) => card.laneId === lane.id).length,
     })),
-    cards: state.cards.map((card) => ({
+    cards: pageCards.map((card) => ({
       id: card.id,
       key: card.key,
       title: card.title,
@@ -129,7 +137,8 @@ function searchBody(state) {
     })),
     matched: state.cards.length,
     total: state.cards.length,
-    hasMore: false,
+    hasMore,
+    nextCursor,
     currentCardId: null,
     revision: state.revision,
   };
@@ -186,7 +195,7 @@ function coreServer(state) {
       return { status: 200, body: overviewBody(state) };
     }
     if (request.method === "GET" && segments.length === 3 && segments[2] === "cards") {
-      return { status: 200, body: searchBody(state) };
+      return { status: 200, body: searchBody(state, url) };
     }
     if (request.method === "GET" && segments.length === 4 && segments[2] === "cards") {
       const card = state.cards.find((entry) => entry.id === segments[3]);
@@ -327,6 +336,43 @@ test("GET reads the board and revision from kanban-core and keeps the request ga
   const revOnly = await get(f.project, "&revOnly=1", UNTRUSTED);
   assert.equal(revOnly.status, 200);
   assert.deepEqual(revOnly.body, { revision: 1 });
+});
+
+test("GET returns every card when the board read pages through all cards", async (t) => {
+  const f = await fixture(t);
+  const cards = Array.from({ length: 62 }, (_, index) => {
+    const number = index + 1;
+    const laneId = index < 40 ? "lane-todo" : "lane-plan";
+    const position = index < 40 ? index : index - 40;
+    return {
+      id: `card-${number}`,
+      number,
+      key: `PIW-${number}`,
+      title: `Card ${number}`,
+      description: `Body ${number}`,
+      laneId,
+      position,
+      deviceId: null,
+      sessionId: null,
+      sessionTitle: null,
+      createdAt: 1000 + number,
+      updatedAt: 2000 + number,
+    };
+  });
+  f.state.cards.push(...cards);
+  f.state.nextNumber = 63;
+
+  const read = await get(f.project);
+
+  assert.equal(read.status, 200);
+  assert.equal(read.body.board.cards.length, 62);
+  assert.deepEqual(read.body.board.cards.map((card) => card.id), cards.map((card) => card.id));
+  assert.equal(read.body.board.nextCardNumber, 63);
+  const cardRequests = f.requests.filter((request) => request.path.startsWith(`/boards/${BOARD_ID}/cards?`));
+  assert.deepEqual(cardRequests.map((request) => request.path), [
+    `/boards/${BOARD_ID}/cards?limit=50`,
+    `/boards/${BOARD_ID}/cards?limit=50&afterCardId=card-50`,
+  ]);
 });
 
 test("GET reports a bound board's source and skips git remote resolution", async (t) => {

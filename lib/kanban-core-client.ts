@@ -126,6 +126,7 @@ export interface KanbanCoreSearchResult {
   matched: number;
   total: number;
   hasMore: boolean;
+  nextCursor?: string | null;
   hint?: string;
   currentCardId: string | null;
   revision: number;
@@ -248,6 +249,7 @@ export interface KanbanCoreSearchParams {
   laneId?: string;
   sessionId?: string;
   limit?: number;
+  afterCardId?: string;
 }
 
 export interface KanbanCorePageParams {
@@ -368,6 +370,7 @@ function queryString(params: KanbanCoreSearchParams): string {
   if (params.laneId !== undefined) parts.push(`laneId=${encoded(params.laneId)}`);
   if (params.sessionId !== undefined) parts.push(`sessionId=${encoded(params.sessionId)}`);
   if (params.limit !== undefined) parts.push(`limit=${encoded(String(params.limit))}`);
+  if (params.afterCardId !== undefined) parts.push(`afterCardId=${encoded(params.afterCardId)}`);
   return parts.length > 0 ? `?${parts.join("&")}` : "";
 }
 

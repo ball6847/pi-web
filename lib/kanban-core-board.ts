@@ -24,6 +24,9 @@ type KanbanCoreClient = ReturnType<typeof createKanbanCoreClient>;
 type BoardFailureCode = KanbanFailureCode | "invalid-request";
 
 const SEARCH_LIMIT = 50;
+const MAX_BOARD_CARD_PAGES = 400;
+const MAX_BOARD_CARDS = 20_000;
+const MAX_BOARD_SNAPSHOT_ATTEMPTS = 3;
 
 export interface KanbanCoreBoardDeps {
   config?: KanbanCoreConfig;
@@ -225,6 +228,83 @@ function assembleBoard(
   };
 }
 
+type BoardPagesResult =
+  | { ok: true; cards: KanbanCard[] }
+  | { ok: false; kind: "revision-changed"; revision: number }
+  | { ok: false; kind: "failure"; failure: KanbanFailure };
+
+function cardPagingLimitFailure(): KanbanFailure {
+  return {
+    ok: false,
+    code: "refused",
+    error: `Board card paging exceeded the safety cap (${MAX_BOARD_CARD_PAGES} pages / ${MAX_BOARD_CARDS} cards); refusing to read an unbounded board.`,
+  };
+}
+
+function changingBoardFailure(expectedRevision: number, actualRevision: number): KanbanFailure {
+  return {
+    ok: false,
+    code: "refused",
+    error: `Board changed while its cards were being read (revision ${expectedRevision} became ${actualRevision} after ${MAX_BOARD_SNAPSHOT_ATTEMPTS} attempts); retry when the current write finishes.`,
+  };
+}
+
+async function readCardPages(
+  runtime: BoardRuntime,
+  boardId: string,
+  expectedRevision: number,
+): Promise<BoardPagesResult> {
+  const cards: KanbanCard[] = [];
+  const seenCursors = new Set<string>();
+  let afterCardId: string | undefined;
+  let pages = 0;
+  for (;;) {
+    if (pages >= MAX_BOARD_CARD_PAGES) {
+      return { ok: false, kind: "failure", failure: cardPagingLimitFailure() };
+    }
+    pages += 1;
+    const search = await runtime.client.searchCards(
+      boardId,
+      afterCardId === undefined ? { limit: SEARCH_LIMIT } : { limit: SEARCH_LIMIT, afterCardId },
+    );
+    if (!search.ok) return { ok: false, kind: "failure", failure: failureFromCore(search, runtime.apiKey) };
+    if (search.data.revision !== expectedRevision) {
+      return { ok: false, kind: "revision-changed", revision: search.data.revision };
+    }
+    cards.push(...search.data.cards.map(cardFromSummary));
+    if (cards.length > MAX_BOARD_CARDS) {
+      return { ok: false, kind: "failure", failure: cardPagingLimitFailure() };
+    }
+    const nextCursor = search.data.nextCursor;
+    if (typeof nextCursor !== "string" || nextCursor.trim() === "") break;
+    if (seenCursors.has(nextCursor)) break;
+    seenCursors.add(nextCursor);
+    afterCardId = nextCursor;
+  }
+  return { ok: true, cards };
+}
+
+async function readBoardSnapshot(
+  runtime: BoardRuntime,
+  boardId: string,
+): Promise<{ ok: true; overview: KanbanCoreBoardOverview; cards: KanbanCard[] } | KanbanFailure> {
+  let expectedRevision = 0;
+  let changedRevision = 0;
+  for (let attempt = 1; attempt <= MAX_BOARD_SNAPSHOT_ATTEMPTS; attempt += 1) {
+    const overview = await runtime.client.getBoard(boardId);
+    if (!overview.ok) return failureFromCore(overview, runtime.apiKey);
+    expectedRevision = overview.data.revision;
+    const pages = await readCardPages(runtime, boardId, expectedRevision);
+    if (pages.ok) {
+      const cards = orderCardsByLanePosition(pages.cards, overview.data.lanes);
+      return { ok: true, overview: overview.data, cards };
+    }
+    if (pages.kind === "failure") return pages.failure;
+    changedRevision = pages.revision;
+  }
+  return changingBoardFailure(expectedRevision, changedRevision);
+}
+
 export async function readKanbanCoreBoard(
   cwd: string,
   options: { creating: boolean },
@@ -243,14 +323,15 @@ export async function readKanbanCoreBoard(
       const failure = failureFromCore(resolved, runtime.apiKey);
       return resolved.source === "none" ? { ...failure, boardSource: emptyBoardSource() } : failure;
     }
-    const boardId = resolved.data.boardId;
-    const overview = await runtime.client.getBoard(boardId);
-    if (!overview.ok) return failureFromCore(overview, runtime.apiKey);
-    const search = await runtime.client.searchCards(boardId, { limit: SEARCH_LIMIT });
-    if (!search.ok) return failureFromCore(search, runtime.apiKey);
-    const cards = orderCardsByLanePosition(search.data.cards.map(cardFromSummary), overview.data.lanes);
+    const snapshot = await readBoardSnapshot(runtime, resolved.data.boardId);
+    if (!snapshot.ok) return snapshot;
     const projectDir = (await resolveProject(cwd)).projectRoot;
-    return assembleBoard(projectDir, overview.data, cards, boardSourceFromResolution(resolved.data, overview.data.cardPrefix));
+    return assembleBoard(
+      projectDir,
+      snapshot.overview,
+      snapshot.cards,
+      boardSourceFromResolution(resolved.data, snapshot.overview.cardPrefix),
+    );
   } catch (error) {
     return internalFailure(error, runtime.apiKey);
   }
