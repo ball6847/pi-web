@@ -830,7 +830,11 @@ async function fetchComments(projectDir: string, cardId: string, before: string 
       `${KANBAN_URL}/comments?cwd=${encodeURIComponent(projectDir)}&cardId=${encodeURIComponent(cardId)}&limit=${KANBAN_COMMENT_PAGE_LIMIT}${cursor}`,
     );
     if (loadId !== entry.loadId) return;
-    const page = Array.isArray(body.comments) ? (body.comments as KanbanComment[]) : EMPTY_COMMENTS;
+    const page = Array.isArray(body.comments)
+      ? (body.comments as KanbanComment[]).map((comment) => (
+        Array.isArray(comment.attachments) ? comment : { ...comment, attachments: [] }
+      ))
+      : EMPTY_COMMENTS;
     if (before === null) {
       const boundary = page[0];
       let keptOlder = EMPTY_COMMENTS;
@@ -923,7 +927,7 @@ export function useKanbanCardComments(projectDir: string | null, cardId: string 
 }
 
 /** Posts one comment write, adopts the answered board (whose revision moved), then refreshes the thread. */
-async function postComment(projectDir: string, cardId: string, action: { action: "add-comment"; body: string } | { action: "delete-comment"; commentId: string }): Promise<void> {
+async function postComment(projectDir: string, cardId: string, action: { action: "add-comment"; body: string; attachmentIds?: string[] } | { action: "delete-comment"; commentId: string }): Promise<boolean> {
   try {
     const answer = await requestBoard(KANBAN_URL, {
       method: "POST",
@@ -940,15 +944,25 @@ async function postComment(projectDir: string, cardId: string, action: { action:
     entry.status = "error";
     entry.error = errorMessage(err);
     publishComments(entry);
-    return;
+    return false;
   }
   await fetchComments(projectDir, cardId, null);
+  return true;
 }
 
 /** A person's note on a card. The server stamps the author (`user`) and the time. */
-export function kanbanAddCardComment(projectDir: string | null, cardId: string | null, body: string): void {
-  if (!projectDir || !cardId || !body.trim()) return;
-  void postComment(projectDir, cardId, { action: "add-comment", body: body.trim() });
+export function kanbanAddCardComment(
+  projectDir: string | null,
+  cardId: string | null,
+  body: string,
+  attachmentIds?: string[],
+): Promise<boolean> {
+  if (!projectDir || !cardId || !body.trim()) return Promise.resolve(false);
+  return postComment(projectDir, cardId, {
+    action: "add-comment",
+    body: body.trim(),
+    ...(attachmentIds === undefined ? {} : { attachmentIds }),
+  });
 }
 
 export function kanbanDeleteCardComment(projectDir: string | null, cardId: string | null, commentId: string): void {

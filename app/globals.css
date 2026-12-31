@@ -3903,3 +3903,86 @@ span.token.table {
     display: none !important;
   }
 }
+
+/* Card detail Comments / Activity tabs and comment composer focus states. */
+.kanban-detail-tab:focus-visible,
+.kanban-detail-comment-post:focus-visible,
+.kanban-detail-primary:focus-visible,
+.kanban-detail-secondary:focus-visible,
+.kanban-detail-attach-button:focus-visible,
+.kanban-detail-attachment-remove:focus-visible,
+.kanban-comment-image:focus-visible,
+.kanban-markdown-editor-tab:focus-visible,
+.kanban-markdown-editor-tool:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.kanban-detail-comment-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.kanban-markdown-editor:focus-within {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.kanban-markdown-editor-tool:hover:not(:disabled),
+.kanban-markdown-editor-tab:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.kanban-detail-attach-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.kanban-detail-attach-button:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.kanban-detail-attach-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.kanban-detail-attachment-remove {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 19px;
+  height: 19px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: var(--text);
+  color: var(--bg);
+  cursor: pointer;
+  box-shadow: 0 2px 7px rgba(0, 0, 0, 0.3);
+}
+
+.kanban-comment-image {
+  max-width: 100%;
+}
+
+.kanban-comment-image img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}

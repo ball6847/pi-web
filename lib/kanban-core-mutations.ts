@@ -2,6 +2,7 @@ import { missingKanbanCoreConfigFailure, readKanbanCoreConfig, type KanbanCoreCo
 import { resolveKanbanCoreDeviceId } from "./kanban-core-device";
 import {
   createKanbanCoreClient,
+  type KanbanCoreAttachment,
   type KanbanCoreBoardSettingsRequest,
   type KanbanCoreCreateCardRequest,
   type KanbanCoreCreateLaneRequest,
@@ -266,6 +267,7 @@ async function applyCoreMutation(
       const result = await runtime.client.commentOnCard(boardId, action.cardId, {
         body: action.body,
         deviceId: device.deviceId,
+        ...(action.attachmentIds === undefined ? {} : { attachmentIds: action.attachmentIds }),
       });
       return result.ok ? { ok: true } : failureFromCore(result, runtime.apiKey);
     }
@@ -328,6 +330,30 @@ async function applyCoreMutation(
     }
     default:
       return unsupportedFailure((action as unknown as { action?: string }).action ?? "unknown");
+  }
+}
+
+export type KanbanCoreAttachmentUploadResult =
+  | { ok: true; attachment: KanbanCoreAttachment }
+  | KanbanFailure;
+
+export async function uploadKanbanCoreAttachment(
+  cwd: string,
+  bytes: Uint8Array<ArrayBuffer>,
+  contentType: string,
+  deps: KanbanCoreMutationDeps = {},
+): Promise<KanbanCoreAttachmentUploadResult> {
+  const runtimeResult = createRuntime(deps);
+  if (!runtimeResult.ok) return runtimeResult;
+  const { runtime } = runtimeResult;
+  try {
+    const resolved = await runtime.resolver.boardForCwd(cwd, { create: true });
+    if (!resolved.ok) return failureFromCore(resolved, runtime.apiKey);
+    const result = await runtime.client.uploadAttachment(resolved.data.boardId, bytes, contentType);
+    if (!result.ok) return failureFromCore(result, runtime.apiKey);
+    return { ok: true, attachment: result.data.attachment };
+  } catch (error) {
+    return internalFailure(error, runtime.apiKey);
   }
 }
 
