@@ -21,10 +21,12 @@ import { useKanbanCardDrag } from "@/hooks/useKanbanCardDrag";
 import { useKanbanLaneDrag } from "@/hooks/useKanbanLaneDrag";
 import { isRealResize, readViewport, useFloatingPlacement, type ViewportSize } from "@/hooks/useFloatingPlacement";
 import { placeSidebarMenu } from "./SidebarMenu";
-import { listenForStackedDialogEscape } from "@/lib/stacked-dialog";
 import type { SessionInfo } from "@/lib/types";
+import { listenForStackedDialogEscape } from "@/lib/stacked-dialog";
 import {
+  type KanbanBindingResponse,
   type KanbanBoard as KanbanBoardData,
+  type KanbanBoardSource,
   type KanbanCard,
   type KanbanLane,
   KANBAN_PREFIX_MAX,
@@ -32,9 +34,17 @@ import {
   normalizeKanbanPrefix,
 } from "@/lib/kanban-types";
 import { copyText } from "@/lib/clipboard";
-import { cardsOfLane, canRestInLane, kanbanBoardNotice, kanbanNoticeValues, renderKanbanNoticeTemplate, KANBAN_NOTICE_TEMPLATE_DEFAULT } from "@/lib/kanban-shared";
+import {
+  cardsOfLane,
+  canRestInLane,
+  KANBAN_NOTICE_TEMPLATE_DEFAULT,
+  kanbanBoardNotice,
+  kanbanNoticeValues,
+  renderKanbanNoticeTemplate,
+} from "@/lib/kanban-shared";
 import { kanbanDescriptionExcerpt, normalizeKanbanQuery, searchKanbanBoard } from "@/lib/kanban-search";
 import { KanbanSearchField, KanbanSearchStyles, KanbanSearchText } from "./KanbanSearch";
+import { shortenText } from "@/lib/text-cut";
 import { KanbanCardKeyChip } from "./KanbanCardKeyChip";
 import { kanbanSessionOptions, type KanbanSessionOption as SessionOption } from "@/lib/kanban-sessions";
 import { KANBAN_LANE_INSTRUCTIONS_MAX, KANBAN_NOTICE_TEMPLATE_MAX, KANBAN_REMINDER_TURNS_MAX } from "@/lib/kanban-tool-limits";
@@ -44,15 +54,19 @@ import {
   kanbanDeleteCard,
   kanbanDeleteLane,
   kanbanEditLane,
+  kanbanGetBinding,
   kanbanLinkCard,
   kanbanMoveCard,
   kanbanMoveLane,
+  kanbanReloadBoard,
   kanbanReorderLane,
   kanbanRenameLane,
+  kanbanSetBinding,
   kanbanSetCardPrefix,
   kanbanSetNotice,
   kanbanUnlinkCard,
   kanbanUpdateCard,
+  useKanbanBoardSource,
   useKanbanBoardStatus,
 } from "@/lib/kanban";
 
@@ -62,6 +76,8 @@ export interface KanbanBoardProps {
   projectDir: string;
   /** Display name of the project the board belongs to. */
   projectName: string;
+  /** Resolved board identity for the header chip; the board wrapper reads it from the store. */
+  boardSource?: KanbanBoardSource | null;
   /** Page-memory query owned above the board/chat unmount, never in the board cache. */
   query: string;
   onQueryChange(query: string): void;
@@ -125,6 +141,18 @@ function LinkIcon({ size = 11 }: { size?: number }) {
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
       <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+    </svg>
+  );
+}
+
+function GitBranchIcon({ size = 11 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="6" cy="5" r="2" />
+      <circle cx="6" cy="19" r="2" />
+      <circle cx="18" cy="8" r="2" />
+      <path d="M6 7v10" />
+      <path d="M6 14c0-3.5 12-1.5 12-4" />
     </svg>
   );
 }
@@ -711,7 +739,7 @@ export function CardView({
         <div style={{ flex: 1, minWidth: 0 }}>
           {cardKey && (
             <div style={{ display: "flex", alignItems: "center", gap: 5, marginBottom: 2 }}>
-              {/* The key above the title double as the copy button: the
+              {/* The key above the title doubles as the copy button: the
                   reference a commit message or a prompt carries, one click
                   away, and never a card open (the chip stops both the click
                   and the drag's pointerdown). */}
@@ -922,7 +950,7 @@ function CardForm({
         kanbanLinkCard(projectDir, initial.id, session.id, session.title);
       }
     } else {
-      kanbanAddCard(projectDir, lane.id, {
+      void kanbanAddCard(projectDir, lane.id, {
         title: trimmedTitle,
         description,
         sessionId: session?.id ?? null,
@@ -1394,17 +1422,318 @@ function LaneDragGhost({ label, count, ghostRef }: { label: string; count: numbe
   );
 }
 
+// -- path board binding ----------------------------------------------------------
+
+function bindingBoardLabel(boardId: string, cardPrefix?: string): string {
+  const short = shortenText(boardId, 10);
+  return cardPrefix ? `${cardPrefix} · ${short}` : short;
+}
+
+function boardChipLabel(source: Pick<KanbanBoardSource, "boardId" | "cardPrefix">): string {
+  const boardId = source.boardId ?? "";
+  const short = boardId.length > 8 ? boardId.slice(0, 8) : boardId;
+  return source.cardPrefix ? `${source.cardPrefix} · ${short}` : short;
+}
+
+export function boardBindingChipTitle(source: KanbanBoardSource, t: ReturnType<typeof useI18n>["t"]): string {
+  if (source.mode === "none") return t("kanban.boardChipUnboundLabel");
+  const label = boardChipLabel(source);
+  const boardId = source.boardId ?? "";
+  if (source.mode === "bound") return t("kanban.boardChipBound", { board: label, boardId });
+  const remoteUrl = source.remoteUrl ?? null;
+  return remoteUrl
+    ? t("kanban.boardChipAutoRemote", { remote: remoteUrl, board: label, boardId })
+    : t("kanban.boardChipAuto", { board: label, boardId });
+}
+
+export function BoardBindingChip({ source, onOpen }: { source: KanbanBoardSource; onOpen(): void }) {
+  const { t } = useI18n();
+  const title = boardBindingChipTitle(source, t);
+  if (source.mode === "none") {
+    return (
+      <button
+        type="button"
+        className="kanban-board-binding-chip"
+        data-kanban-binding-chip
+        data-kanban-binding-mode="none"
+        title={title}
+        aria-label={title}
+        onClick={onOpen}
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 4,
+          flexShrink: 0,
+          height: 22,
+          padding: "0 8px",
+          borderRadius: 999,
+          border: "1px dashed var(--border)",
+          background: "none",
+          color: "var(--text-dim)",
+          fontSize: 10.5,
+          cursor: "pointer",
+        }}
+      >
+        <LinkIcon size={10} />
+        <span>{t("kanban.boardChipUnbound")}</span>
+      </button>
+    );
+  }
+  const label = boardChipLabel(source);
+  const bound = source.mode === "bound";
+  return (
+    <button
+      type="button"
+      className="kanban-board-binding-chip"
+      data-kanban-binding-chip
+      data-kanban-binding-mode={source.mode}
+      title={title}
+      aria-label={title}
+      onClick={onOpen}
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: 4,
+        flexShrink: 0,
+        minWidth: 0,
+        height: 22,
+        padding: "0 8px",
+        borderRadius: 999,
+        border: bound ? "1px solid color-mix(in srgb, var(--accent) 55%, transparent)" : "1px solid var(--border)",
+        background: bound ? "color-mix(in srgb, var(--accent) 14%, transparent)" : "var(--bg-hover)",
+        color: bound ? "var(--text)" : "var(--text-muted)",
+        fontSize: 10.5,
+        fontWeight: bound ? 600 : 500,
+        cursor: "pointer",
+      }}
+    >
+      <span style={{ display: "inline-flex", flexShrink: 0, color: bound ? "var(--accent)" : "var(--text-dim)" }}>
+        {bound ? <LinkIcon size={10} /> : <GitBranchIcon size={10} />}
+      </span>
+      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontFamily: "var(--font-mono)" }}>{label}</span>
+    </button>
+  );
+}
+
+function bindingErrorText(error: { kind: "load" | "save"; message: string }, t: ReturnType<typeof useI18n>["t"]): string {
+  if (error.message) return error.message;
+  return t(error.kind === "load" ? "kanban.bindingLoadFailed" : "kanban.bindingSaveFailed");
+}
+
+export function BoardBindingSection({ projectDir, focusOnMount = false }: { projectDir: string; focusOnMount?: boolean }) {
+  const { t } = useI18n();
+  const [state, setState] = useState<KanbanBindingResponse | null>(null);
+  const [selected, setSelected] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<{ kind: "load" | "save"; message: string } | null>(null);
+  const sectionRef = useRef<HTMLDivElement | null>(null);
+  const selectRef = useRef<HTMLSelectElement | null>(null);
+  const focusedRef = useRef(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    focusedRef.current = false;
+    setState(null);
+    setSelected("");
+    setError(null);
+    void kanbanGetBinding(projectDir).then(
+      (result) => {
+        if (cancelled) return;
+        setState(result);
+        setSelected(result.binding.boardId ?? "");
+      },
+      (cause: unknown) => {
+        if (cancelled) return;
+        setError({ kind: "load", message: cause instanceof Error && cause.message ? cause.message : "" });
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [projectDir]);
+
+  useEffect(() => {
+    if (!focusOnMount) return;
+    sectionRef.current?.scrollIntoView?.({ block: "nearest" });
+    if (!state) {
+      sectionRef.current?.focus?.({ preventScroll: true });
+      return;
+    }
+    if (focusedRef.current) return;
+    selectRef.current?.focus?.({ preventScroll: true });
+    focusedRef.current = true;
+  }, [focusOnMount, state]);
+
+  const save = async () => {
+    if (!state || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const next = await kanbanSetBinding(projectDir, selected === "" ? null : selected);
+      setState(next);
+      setSelected(next.binding.boardId ?? "");
+      await kanbanReloadBoard(projectDir);
+    } catch (cause) {
+      setError({ kind: "save", message: cause instanceof Error && cause.message ? cause.message : "" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const boundId = state?.binding.boardId ?? null;
+  const boards = state?.boards ?? [];
+  const boardOptions = boards.map((board) => ({ boardId: board.boardId, cardPrefix: board.cardPrefix }));
+  if (boundId && !boardOptions.some((board) => board.boardId === boundId)) {
+    boardOptions.unshift({ boardId: boundId, cardPrefix: "" });
+  }
+  let sourceLabel = t("kanban.bindingSourceAuto");
+  if (state?.binding.source === "bound" && boundId) {
+    const boundBoard = boards.find((board) => board.boardId === boundId);
+    sourceLabel = t("kanban.bindingSourceBound", { board: bindingBoardLabel(boundId, boundBoard?.cardPrefix) });
+  } else if (state?.binding.resolvedSource === "none") {
+    sourceLabel = t("kanban.bindingSourceNone");
+  }
+
+  return (
+    <div ref={sectionRef} tabIndex={-1} data-kanban-binding style={{ display: "flex", flexDirection: "column", gap: 6, paddingBottom: 10, borderBottom: "1px solid var(--border)", outline: "none" }}>
+      <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: 0.5, textTransform: "uppercase", color: "var(--text-dim)" }}>
+        {t("kanban.bindingTitle")}
+      </span>
+      {state && <span data-kanban-binding-source style={{ fontSize: 11.5, color: "var(--text-muted)" }}>{sourceLabel}</span>}
+      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+        <select
+          ref={selectRef}
+          aria-label={t("kanban.bindingSelectLabel")}
+          data-kanban-binding-select
+          value={selected}
+          disabled={!state || saving}
+          onChange={(event) => {
+            setSelected(event.target.value);
+            setError(null);
+          }}
+          style={{
+            flex: 1,
+            minWidth: 160,
+            padding: "5px 8px",
+            fontSize: 12,
+            color: "var(--text)",
+            background: "var(--bg)",
+            border: "1px solid var(--border)",
+            borderRadius: 6,
+            outline: "none",
+          }}
+        >
+          <option value="">{t("kanban.bindingAutomatic")}</option>
+          {boardOptions.map((board) => (
+            <option key={board.boardId} value={board.boardId} title={board.boardId}>
+              {bindingBoardLabel(board.boardId, board.cardPrefix)}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          data-kanban-binding-save
+          disabled={!state || saving}
+          onClick={() => { void save(); }}
+          style={{
+            padding: "5px 12px",
+            fontSize: 12,
+            fontWeight: 600,
+            color: state && !saving ? "var(--accent-contrast)" : "var(--text-dim)",
+            background: state && !saving ? "var(--accent)" : "var(--bg-hover)",
+            border: "none",
+            borderRadius: 6,
+            cursor: state && !saving ? "pointer" : "default",
+          }}
+        >
+          {saving ? t("kanban.bindingSaving") : t("kanban.bindingSave")}
+        </button>
+      </div>
+      {state?.boardsError && (
+        <span data-kanban-binding-boards-error style={{ fontSize: 11, lineHeight: 1.5, color: "var(--text-dim)" }}>
+          {t("kanban.bindingBoardsError", { error: state.boardsError })}
+        </span>
+      )}
+      {error && (
+        <span role="alert" data-kanban-binding-error style={{ fontSize: 11.5, lineHeight: 1.5, color: "var(--danger)" }}>
+          {bindingErrorText(error, t)}
+        </span>
+      )}
+    </div>
+  );
+}
+
+export function BoardBindingDialog({ projectDir, projectName, onClose }: { projectDir: string; projectName: string; onClose(): void }) {
+  const { t } = useI18n();
+  const closeRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    const stop = listenForStackedDialogEscape(document, onClose);
+    closeRef.current?.focus();
+    return stop;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return createPortal(
+    <div
+      style={{ position: "fixed", inset: 0, zIndex: 600, background: "rgba(0,0,0,0.4)", display: "grid", placeItems: "center", padding: 16 }}
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("kanban.bindingDialogTitle", { name: projectName })}
+        style={{
+          width: "min(440px, 100%)",
+          maxHeight: "80dvh",
+          display: "flex",
+          flexDirection: "column",
+          background: "var(--bg-panel)",
+          border: "1px solid var(--border)",
+          borderRadius: 12,
+          boxShadow: "0 18px 44px rgba(0,0,0,0.22)",
+          overflow: "hidden",
+        }}
+      >
+        <div style={{ flexShrink: 0, display: "flex", alignItems: "center", gap: 8, padding: "12px 14px", borderBottom: "1px solid var(--border)" }}>
+          <KanbanIcon size={14} />
+          <span style={{ fontSize: 13, fontWeight: 600, color: "var(--text)" }}>{t("kanban.bindingDialogTitle", { name: projectName })}</span>
+          <span style={{ flex: 1 }} />
+          <button
+            ref={closeRef}
+            type="button"
+            className="file-viewer-icon-button"
+            style={{ border: "none" }}
+            aria-label={t("kanban.configureClose")}
+            onClick={onClose}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+          </button>
+        </div>
+        <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: 12 }}>
+          <BoardBindingSection projectDir={projectDir} />
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 // -- lane configuration ----------------------------------------------------------
 
 function LaneConfig({
   board,
   projectDir,
   projectName,
+  error,
+  initialFocus,
   onClose,
 }: {
   board: KanbanBoardData;
   projectDir: string;
   projectName: string;
+  error?: string;
+  initialFocus?: "binding";
   onClose(): void;
 }) {
   const { t } = useI18n();
@@ -1521,6 +1850,11 @@ function LaneConfig({
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
           </button>
         </div>
+        {error && (
+          <p role="alert" data-kanban-configure-error style={{ flexShrink: 0, margin: 0, padding: "8px 14px", fontSize: 11.5, lineHeight: 1.5, color: "var(--danger)", borderBottom: "1px solid var(--border)" }}>
+            {error}
+          </p>
+        )}
         <div
           ref={rowListRef}
           style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: 12, display: "flex", flexDirection: "column", gap: 6 }}
@@ -1570,6 +1904,7 @@ function LaneConfig({
               {board.cardPrefixAliases?.length ? ` ${t("kanban.configurePrefixAliases", { list: board.cardPrefixAliases.join(", ") })}` : ""}
             </p>
           </div>
+          <BoardBindingSection projectDir={projectDir} focusOnMount={initialFocus === "binding"} />
           <div style={{ display: "flex", flexDirection: "column", gap: 6, paddingBottom: 10, borderBottom: "1px solid var(--border)" }}>
             <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: 0.5, textTransform: "uppercase", color: "var(--text-dim)" }}>
               {t("kanban.configureNotice")}
@@ -1659,12 +1994,14 @@ function LaneConfig({
               <ConfigLaneRow
                 lane={lane}
                 index={index}
+                isLast={index === board.lanes.length - 1}
                 count={cardCount(lane.id)}
                 dragged={laneDrag.view.draggingLaneId === lane.id}
                 onGripPointerDown={(event) => laneDrag.beginDrag(event, lane.id)}
                 onMoveUp={() => kanbanMoveLane(projectDir, lane.id, -1)}
                 onMoveDown={() => kanbanMoveLane(projectDir, lane.id, 1)}
                 onRename={(name) => kanbanRenameLane(projectDir, lane.id, name)}
+                onEditDescription={(description) => kanbanEditLane(projectDir, lane.id, { description })}
                 onEditInstructions={(instructions) => kanbanEditLane(projectDir, lane.id, { instructions })}
                 onDelete={() => kanbanDeleteLane(projectDir, lane.id)}
               />
@@ -1733,17 +2070,20 @@ function LaneConfig({
 export function ConfigLaneRow({
   lane,
   index,
+  isLast = false,
   count,
   dragged,
   onGripPointerDown,
   onMoveUp,
   onMoveDown,
   onRename,
+  onEditDescription,
   onEditInstructions,
   onDelete,
 }: {
   lane: KanbanLane;
   index: number;
+  isLast?: boolean;
   count: number;
   /** The row is the drag's source: it dims while the ghost follows the pointer. */
   dragged: boolean;
@@ -1751,15 +2091,23 @@ export function ConfigLaneRow({
   onMoveUp(): void;
   onMoveDown(): void;
   onRename(name: string): void;
+  onEditDescription(description: string): void;
   /** Saves the lane's model-facing instructions (empty clears). */
   onEditInstructions(instructions: string): void;
   onDelete(): void;
 }) {
   const { t } = useI18n();
   const [draft, setDraft] = useState(lane.name);
+  const [description, setDescription] = useState(lane.description);
   const [instructions, setInstructions] = useState(lane.instructions ?? "");
   const removable = !lane.fixed && count === 0;
-  const upDisabled = index === 0 || lane.fixed;
+  const upDisabled = index <= 1 || lane.fixed;
+  const downDisabled = lane.fixed || isLast;
+  const saveDescription = () => {
+    const current = lane.description ?? "";
+    if (description.trim() !== current.trim()) onEditDescription(description.trim());
+    else if (description !== current) setDescription(current);
+  };
   const saveInstructions = () => {
     const current = lane.instructions ?? "";
     if (instructions.trim() !== current.trim()) onEditInstructions(instructions.trim());
@@ -1815,7 +2163,7 @@ export function ConfigLaneRow({
       <GhostButton width={20} size={11} disabled={upDisabled} title={t("kanban.configureMoveUp")} ariaLabel={`${t("kanban.configureMoveUp")} — ${lane.name}`} onClick={(e) => { e.stopPropagation(); onMoveUp(); }} icon={
         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15" /></svg>
       } />
-      <GhostButton width={20} size={11} disabled={lane.fixed} title={t("kanban.configureMoveDown")} ariaLabel={`${t("kanban.configureMoveDown")} — ${lane.name}`} onClick={(e) => { e.stopPropagation(); onMoveDown(); }} icon={
+      <GhostButton width={20} size={11} disabled={downDisabled} title={t("kanban.configureMoveDown")} ariaLabel={`${t("kanban.configureMoveDown")} — ${lane.name}`} onClick={(e) => { e.stopPropagation(); onMoveDown(); }} icon={
         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9" /></svg>
       } />
       {lane.fixed ? (
@@ -1866,78 +2214,110 @@ export function ConfigLaneRow({
       />
       </div>
       {!lane.fixed && (
-        <textarea
-          value={instructions}
-          onChange={(event) => setInstructions(event.target.value)}
-          onBlur={saveInstructions}
-          onKeyDown={(event) => {
-            // Enter keeps the newline; Ctrl/Cmd+Enter saves, as the name field's Enter does.
-            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-              event.preventDefault();
-              (event.target as HTMLTextAreaElement).blur();
-            }
-          }}
-          maxLength={KANBAN_LANE_INSTRUCTIONS_MAX}
-          rows={2}
-          placeholder={t("kanban.configureInstructionsPlaceholder")}
-          aria-label={`${t("kanban.configureInstructionsPlaceholder")} — ${lane.name}`}
-          data-kanban-lane-instructions={lane.id}
-          style={{
-            margin: "0 2px 2px 34px",
-            width: "calc(100% - 36px)",
-            minHeight: 38,
-            resize: "vertical",
-            padding: "5px 8px",
-            fontSize: 11.5,
-            lineHeight: 1.5,
-            fontFamily: "inherit",
-            color: "var(--text-muted)",
-            background: "var(--bg-panel)",
-            border: "1px solid var(--border)",
-            borderRadius: 6,
-            outline: "none",
-          }}
-        />
+        <>
+          <input
+            value={description}
+            onChange={(event) => setDescription(event.target.value)}
+            onBlur={saveDescription}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                (event.target as HTMLInputElement).blur();
+              }
+            }}
+            placeholder={t("kanban.detailDescription")}
+            aria-label={`${t("kanban.detailDescription")} — ${lane.name}`}
+            data-kanban-lane-description={lane.id}
+            style={{
+              margin: "0 2px 2px 34px",
+              width: "calc(100% - 36px)",
+              padding: "5px 8px",
+              fontSize: 11.5,
+              lineHeight: 1.5,
+              fontFamily: "inherit",
+              color: "var(--text-muted)",
+              background: "var(--bg-panel)",
+              border: "1px solid var(--border)",
+              borderRadius: 6,
+              outline: "none",
+            }}
+          />
+          <textarea
+            value={instructions}
+            onChange={(event) => setInstructions(event.target.value)}
+            onBlur={saveInstructions}
+            onKeyDown={(event) => {
+              // Enter keeps the newline; Ctrl/Cmd+Enter saves, as the name field's Enter does.
+              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault();
+                (event.target as HTMLTextAreaElement).blur();
+              }
+            }}
+            maxLength={KANBAN_LANE_INSTRUCTIONS_MAX}
+            rows={2}
+            placeholder={t("kanban.configureInstructionsPlaceholder")}
+            aria-label={`${t("kanban.configureInstructionsPlaceholder")} — ${lane.name}`}
+            data-kanban-lane-instructions={lane.id}
+            style={{
+              margin: "0 2px 2px 34px",
+              width: "calc(100% - 36px)",
+              minHeight: 38,
+              resize: "vertical",
+              padding: "5px 8px",
+              fontSize: 11.5,
+              lineHeight: 1.5,
+              fontFamily: "inherit",
+              color: "var(--text-muted)",
+              background: "var(--bg-panel)",
+              border: "1px solid var(--border)",
+              borderRadius: 6,
+              outline: "none",
+            }}
+          />
+        </>
       )}
     </div>
   );
 }
 
-function BoardNotice({ error, onRetry }: { error: string; onRetry(): void }) {
+export function BoardNotice({ error, onRetry, onChooseBoard }: { error?: string; onRetry(): void; onChooseBoard?(): void }) {
   const { t } = useI18n();
+  const message = error?.trim() || t("kanban.loadFailed");
+  const buttonStyle: React.CSSProperties = {
+    flexShrink: 0,
+    height: 22,
+    padding: "0 10px",
+    fontSize: 11,
+    color: "var(--text)",
+    background: "var(--bg-panel)",
+    border: "1px solid var(--border)",
+    borderRadius: 6,
+    cursor: "pointer",
+  };
   return (
     <div
       role="alert"
-      title={error}
+      title={message}
       style={{
         flexShrink: 0,
         display: "flex",
         alignItems: "center",
         gap: 8,
         minHeight: 30,
-        padding: "0 12px",
+        padding: "6px 12px",
         fontSize: 11.5,
         color: "var(--danger)",
         background: "color-mix(in srgb, var(--danger) 8%, var(--bg))",
         borderBottom: "1px solid color-mix(in srgb, var(--danger) 30%, var(--border))",
       }}
     >
-      <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t("kanban.loadFailed")}</span>
-      <button
-        type="button"
-        onClick={onRetry}
-        style={{
-          flexShrink: 0,
-          height: 22,
-          padding: "0 10px",
-          fontSize: 11,
-          color: "var(--text)",
-          background: "var(--bg-panel)",
-          border: "1px solid var(--border)",
-          borderRadius: 6,
-          cursor: "pointer",
-        }}
-      >
+      <span style={{ flex: 1, minWidth: 0, lineHeight: 1.5, overflowWrap: "anywhere" }}>{message}</span>
+      {onChooseBoard && (
+        <button type="button" data-kanban-choose-board onClick={onChooseBoard} style={buttonStyle}>
+          {t("kanban.bindingChooseBoard")}
+        </button>
+      )}
+      <button type="button" onClick={onRetry} style={buttonStyle}>
         {t("kanban.retry")}
       </button>
     </div>
@@ -1945,17 +2325,21 @@ function BoardNotice({ error, onRetry }: { error: string; onRetry(): void }) {
 }
 
 /** The frame of the board (header, content area) while there is no board to draw: the lanes arrive into the same box. */
-function BoardShell({ projectName, query, onQueryChange, children }: Pick<KanbanBoardProps, "projectName" | "query" | "onQueryChange"> & { children: React.ReactNode }) {
+function BoardShell({ projectName, query, onQueryChange, onConfigure, boardSource, children }: Pick<KanbanBoardProps, "projectName" | "query" | "onQueryChange" | "boardSource"> & { onConfigure?: () => void; children: React.ReactNode }) {
   const { t } = useI18n();
   const mobile = useIsMobile();
   return (
     <div className="kanban-board" style={{ height: "100%", display: "flex", flexDirection: "column", background: "var(--bg)", minWidth: 0 }}>
       <KanbanSearchStyles />
       <header className="kanban-board-header">
-        <div className="kanban-board-heading"><KanbanIcon size={15} style={{ color: "var(--accent)" }} /><span className="kanban-board-name" title={projectName}>{projectName}</span></div>
+        <div className="kanban-board-heading">
+          <KanbanIcon size={15} style={{ color: "var(--accent)" }} />
+          <span className="kanban-board-name" title={projectName}>{projectName}</span>
+          {boardSource && onConfigure && <BoardBindingChip source={boardSource} onOpen={onConfigure} />}
+        </div>
         <KanbanSearchField query={query} onQueryChange={onQueryChange} disabled />
-        <button type="button" className="kanban-board-configure" disabled aria-label={t("kanban.boardConfigure")}
-          style={{ display: "inline-flex", alignItems: "center", gap: 6, height: 28, padding: "0 10px", fontSize: 11.5, color: "var(--text-dim)", background: "none", border: "1px solid var(--border)", borderRadius: 7 }}>
+        <button type="button" className="kanban-board-configure" disabled={!onConfigure} onClick={onConfigure} aria-label={t("kanban.boardConfigure")}
+          style={{ display: "inline-flex", alignItems: "center", gap: 6, height: 28, padding: "0 10px", fontSize: 11.5, color: onConfigure ? "var(--text-muted)" : "var(--text-dim)", background: "none", border: "1px solid var(--border)", borderRadius: 7, cursor: onConfigure ? "pointer" : "default" }}>
           <span aria-hidden="true" style={{ display: "inline-block", width: 12 }}>…</span>{!mobile && t("kanban.boardConfigure")}
         </button>
       </header>
@@ -1968,28 +2352,50 @@ export function KanbanBoard(props: KanbanBoardProps) {
   const { board, projectDir, projectName } = props;
   const { t } = useI18n();
   const { status, error, retry } = useKanbanBoardStatus(projectDir);
-  const notice = status === "error" ? <BoardNotice error={error ?? ""} onRetry={retry} /> : null;
-  if (board) return <KanbanBoardView {...props} board={board} notice={notice} />;
+  const resolvedSource = useKanbanBoardSource(projectDir);
+  const boardSource = resolvedSource ?? (status === "error" ? { mode: "none" as const, remoteUrl: null } : null);
+  const [bindingOpen, setBindingOpen] = useState(false);
+  const openBinding = () => setBindingOpen(true);
+  const notice = status === "error"
+    ? <BoardNotice error={error ?? ""} onRetry={retry} onChooseBoard={openBinding} />
+    : null;
+  const bindingDialog = bindingOpen
+    ? <BoardBindingDialog projectDir={projectDir} projectName={projectName} onClose={() => setBindingOpen(false)} />
+    : null;
+  if (board) {
+    return (
+      <>
+        <KanbanBoardView {...props} board={board} boardSource={boardSource} notice={notice} boardError={error} />
+        {bindingDialog}
+      </>
+    );
+  }
   return (
-    <BoardShell projectName={projectName} query={props.query} onQueryChange={props.onQueryChange}>
+    <BoardShell projectName={projectName} query={props.query} onQueryChange={props.onQueryChange} boardSource={boardSource} onConfigure={status === "error" ? openBinding : undefined}>
       {notice}
       {status === "error" ? null : (
         <div role="status" style={{ padding: "14px 16px", fontSize: 12, color: "var(--text-dim)" }}>
           {t("kanban.loadingBoard")}
         </div>
       )}
+      {bindingDialog}
     </BoardShell>
   );
 }
 
-export function KanbanBoardView(props: KanbanBoardProps & { board: KanbanBoardData; notice: React.ReactNode }) {
-  const { board, projectDir, projectName, sessions, runningSessionIds, awaitingInputSessionIds, unreadSessionIds, highlightCardId, query, onQueryChange, onOpenSession, onStartSession, onOpenCard, onNewCard, notice } = props;
+export function KanbanBoardView(props: KanbanBoardProps & { board: KanbanBoardData; notice: React.ReactNode; boardError?: string }) {
+  const { board, projectDir, projectName, boardSource, sessions, runningSessionIds, awaitingInputSessionIds, unreadSessionIds, highlightCardId, query, onQueryChange, onOpenSession, onStartSession, onOpenCard, onNewCard, notice, boardError } = props;
   const { t } = useI18n();
   const mobile = useIsMobile();
-  const [configOpen, setConfigOpen] = useState(false);
   // One lane at a time on phones: the column row is 240px-wide columns, and a
   // half-visible neighbour reads as a broken board. A tab strip switches lanes.
   const [mobileLaneId, setMobileLaneId] = useState<string | null>(null);
+  const [configOpen, setConfigOpen] = useState(false);
+  const [configFocusBinding, setConfigFocusBinding] = useState(false);
+  const openConfig = (focusBinding = false) => {
+    setConfigFocusBinding(focusBinding);
+    setConfigOpen(true);
+  };
   const [formFor, setFormFor] = useState<{ laneId: string; cardId: string | null } | null>(null);
   const search = useMemo(() => searchKanbanBoard(board, query, formFor?.cardId), [board, query, formFor?.cardId]);
   const filtering = search.active;
@@ -2224,15 +2630,18 @@ export function KanbanBoardView(props: KanbanBoardProps & { board: KanbanBoardDa
       id: "move-down",
       label: t("kanban.menuMoveDown"),
       icon: <ChevronIcon direction="down" />,
-      disabled: filtering || position === laneCards.length - 1,
+      disabled: filtering || position < 0 || position >= laneCards.length - 1,
       disabledTitle: filtering ? t("kanban.searchReorderDisabled") : undefined,
       onSelect: () => {
-        if (!filtering && kanbanMoveCard(projectDir, menuCard.id, menuCard.laneId, twoDown?.id ?? null)) setHighlightFlash(menuCard.id);
+        if (!filtering && position >= 0 && position < laneCards.length - 1) {
+          kanbanMoveCard(projectDir, menuCard.id, menuCard.laneId, twoDown?.id ?? null);
+          setHighlightFlash(menuCard.id);
+        }
       },
     });
-    // "Move to {lane}" for every other lane: the accessible (and keyboard)
-    // counterpart of the drag. The board's rules gate the entries — a
-    // sessionless card only rests in the backlog, a card with a session never does.
+    // "Move to {lane}" moves the card to another lane: the board's rules gate
+    // the entries — a sessionless card only rests in the backlog, a card with a
+    // session never does.
     const unlinked = menuCard.sessionId === null;
     for (const lane of board.lanes) {
       if (lane.id === menuCard.laneId) continue;
@@ -2262,7 +2671,7 @@ export function KanbanBoardView(props: KanbanBoardProps & { board: KanbanBoardDa
       },
     });
     return entries;
-  }, [menuCard, board, sessionIds, sessionOptions, menuFor, projectDir, t, onOpenSession, onStartSession, openForm, setHighlightFlash, filtering]);
+  }, [menuCard, board, filtering, sessionIds, sessionOptions, menuFor, projectDir, t, onOpenSession, onStartSession, openForm, setHighlightFlash]);
 
   const dragView = drag.view;
 
@@ -2295,6 +2704,7 @@ export function KanbanBoardView(props: KanbanBoardProps & { board: KanbanBoardDa
           <span className="kanban-board-count" data-kanban-board-summary role="status" aria-atomic="true">
             {filtering ? t("kanban.searchCount", { matched: search.matched, total: search.total }) : t("kanban.boardTasks", { count: search.total })}
           </span>
+          {boardSource && <BoardBindingChip source={boardSource} onOpen={() => openConfig(true)} />}
         </div>
         <KanbanSearchField query={query} onQueryChange={onQueryChange} inputRef={searchInputRef} />
         <button
@@ -2302,7 +2712,7 @@ export function KanbanBoardView(props: KanbanBoardProps & { board: KanbanBoardDa
           className="kanban-board-configure"
           aria-label={t("kanban.boardConfigure")}
           title={t("kanban.boardConfigure")}
-          onClick={() => setConfigOpen(true)}
+          onClick={() => openConfig(false)}
           style={{
             display: "inline-flex",
             alignItems: "center",
@@ -2329,7 +2739,6 @@ export function KanbanBoardView(props: KanbanBoardProps & { board: KanbanBoardDa
         </button>
       </header>
       {notice}
-      {filtering && <div className="kanban-search-note">{t("kanban.searchReorderDisabled")}</div>}
       {filtering && search.matched === 0 && (
         <div data-kanban-no-results className="kanban-search-empty">
           {t("kanban.searchNoResults")} <button type="button" className="kanban-search-link" onClick={clearSearch}>{t("kanban.searchClear")}</button>
@@ -2431,26 +2840,6 @@ export function KanbanBoardView(props: KanbanBoardProps & { board: KanbanBoardDa
           );
         })}
         {laneLineBefore === board.lanes.length && <ColumnDropLine />}
-        {!(mobile && activeMobileLane) && (
-          <button
-            type="button"
-            onClick={() => setConfigOpen(true)}
-            style={{
-              flex: "0 0 auto",
-              width: mobile ? "min(120px, 34vw)" : 150,
-              maxHeight: "100%",
-              padding: 12,
-              background: "none",
-              border: "1px dashed var(--border)",
-              borderRadius: 10,
-              color: "var(--text-dim)",
-              fontSize: 11.5,
-              cursor: "pointer",
-            }}
-          >
-            {t("kanban.laneAddGhost")}
-          </button>
-        )}
       </div>
       {/* The dragged card's clone lives here: the drag hook fills and moves it. */}
       <div
@@ -2469,7 +2858,6 @@ export function KanbanBoardView(props: KanbanBoardProps & { board: KanbanBoardDa
           ghostRef={laneDrag.view.ghostRef}
         />
       )}
-      {configOpen && <LaneConfig board={board} projectDir={projectDir} projectName={projectName} onClose={() => setConfigOpen(false)} />}
       {menuFor && menuCard && (
         <CardMenu anchor={menuFor.anchor} entries={menuEntries} ignoreOutsideUntil={menuFor.ignoreOutsideUntil ?? 0} onClose={() => setMenuFor(null)} />
       )}
@@ -2482,6 +2870,7 @@ export function KanbanBoardView(props: KanbanBoardProps & { board: KanbanBoardDa
           onClose={() => setLinkFor(null)}
         />
       )}
+      {configOpen && <LaneConfig board={board} projectDir={projectDir} projectName={projectName} error={boardError} initialFocus={configFocusBinding ? "binding" : undefined} onClose={() => setConfigOpen(false)} />}
     </div>
   );
 }

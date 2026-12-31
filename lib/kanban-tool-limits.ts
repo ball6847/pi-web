@@ -42,7 +42,7 @@ export const KANBAN_NOTICE_TEMPLATE_MAX = 1200;
  * The reminder's turn ceiling: 0 is off, and past this the notice is once a
  * session that a user can better tune with the template itself.
  */
-export const KANBAN_REMINDER_TURNS_MAX = 100;
+export const KANBAN_REMINDER_TURNS_MAX = 50;
 
 /**
  * Code points one comment may hold — the route's write cap and the agent tool's
@@ -57,8 +57,11 @@ export const KANBAN_COMMENT_READ_LIMIT = 10;
 /** Code points of one comment body inside a card read: the head of a long note. */
 export const KANBAN_COMMENT_BUDGET = 800;
 
-/** `GET /api/kanban/comments` answers the newest rows, up to this many. */
-export const KANBAN_COMMENT_PAGE_LIMIT = 100;
+/** `GET /api/kanban/comments` default page size and the client's requested page size. */
+export const KANBAN_COMMENT_PAGE_LIMIT = 20;
+
+/** The comment page limit ceiling the route accepts, matching kanban-core. */
+export const KANBAN_COMMENT_PAGE_MAX = 100;
 
 /**
  * `read { cardId }` sends at most this many activity rows: enough to see what

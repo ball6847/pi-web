@@ -21,7 +21,6 @@ import {
   kanbanAddCard,
   kanbanAddCardComment,
   kanbanDeleteCardComment,
-  kanbanDeleteCard,
   kanbanLinkCard,
   kanbanMoveCard,
   kanbanUnlinkCard,
@@ -78,6 +77,11 @@ function relativeTime(timestamp: number, now = Date.now()): string {
     if (Math.abs(seconds) < span * 60 || unit === "year") return RELATIVE.format(Math.round(seconds / span), unit);
   }
   return RELATIVE.format(Math.round(seconds / 31_536_000), "year");
+}
+
+/** A zero timestamp means the backend has not supplied one yet; never render it as a date. */
+function hasTimestamp(timestamp: number): boolean {
+  return Number.isFinite(timestamp) && timestamp > 0;
 }
 
 /**
@@ -231,9 +235,11 @@ function CommentEntry({
               : who}
           </span>
         )}
-        <span style={{ fontSize: 10.5, color: "var(--text-dim)", flexShrink: 0 }}>
-          {relativeTime(comment.createdAt)}
-        </span>
+        {hasTimestamp(comment.createdAt) && (
+          <span style={{ fontSize: 10.5, color: "var(--text-dim)", flexShrink: 0 }}>
+            {relativeTime(comment.createdAt)}
+          </span>
+        )}
         <span style={{ flex: 1 }} />
         {!agent && (
           <button
@@ -379,7 +385,7 @@ function ActivityRow({ event, showTime }: { event: KanbanActivity; showTime: boo
         ) : null}
       </span>
       <span style={{ fontSize: 10, color: "var(--text-dim)", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", flexShrink: 0 }}>
-        {showTime ? relativeTime(event.createdAt) : ""}
+        {showTime && hasTimestamp(event.createdAt) ? relativeTime(event.createdAt) : ""}
       </span>
     </li>
   );
@@ -510,7 +516,7 @@ export function KanbanCardDetail(props: KanbanCardDetailProps) {
   // so a note the agent writes appears without a reload.
   const comments = useKanbanCardComments(projectDir, cardId);
   // The card's history, derived by the server from every board write: read the
-  // same way, paged backwards, and rendered in the same list as the notes.
+  // same way, newest page only, and rendered in the same list as the notes.
   const activity = useKanbanCardActivity(projectDir, cardId);
   // One story, one scroll: comments are the authored entries, activity the
   // motions between them. Stable sort on the timestamps the server stamped.
@@ -522,6 +528,12 @@ export function KanbanCardDetail(props: KanbanCardDetailProps) {
     return items.sort((left, right) => left.at - right.at);
   }, [activity.activity, comments.comments]);
   const journalCount = comments.total + activity.total;
+  const hasOlder = comments.hasMore || activity.hasMore;
+  const loadingOlder = comments.loadingOlder || activity.loadingOlder;
+  const loadOlder = () => {
+    if (comments.hasMore) comments.loadOlder();
+    if (activity.hasMore) activity.loadOlder();
+  };
 
   const sessionOptions = useMemo(
     () => kanbanSessionOptions(sessions, runningSessionIds, card),
@@ -635,11 +647,11 @@ export function KanbanCardDetail(props: KanbanCardDetailProps) {
     ? sessionOptions.find((option) => option.id === draftSession)?.title
     : card?.sessionId ? card.sessionTitle : null) ?? t("kanban.detailNoSession");
 
-  const createCard = () => {
+  const createCard = async () => {
     const trimmed = title.trim();
     if (!trimmed || !draftLaneEntry) return;
     const session = backlogOnly ? null : draftSession ? sessionOptions.find((option) => option.id === draftSession) ?? null : null;
-    const created = kanbanAddCard(projectDir, draftLaneEntry.id, {
+    const created = await kanbanAddCard(projectDir, draftLaneEntry.id, {
       title: trimmed,
       description,
       sessionId: session?.id ?? null,
@@ -680,41 +692,6 @@ export function KanbanCardDetail(props: KanbanCardDetailProps) {
             <KanbanCardKeyChip cardKey={kanbanCardKey(board, card)} variant="detail" />
           )}
           <span style={{ flex: 1 }} />
-          {!draft && card && (
-            <button
-              type="button"
-              onClick={() => {
-                kanbanDeleteCard(projectDir, card.id);
-                onCardDeleted();
-              }}
-              title={t("kanban.detailDelete")}
-              aria-label={t("kanban.detailDelete")}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                width: 26,
-                height: 26,
-                padding: 0,
-                background: "none",
-                border: "1px solid transparent",
-                borderRadius: 6,
-                color: "var(--text-dim)",
-                cursor: "pointer",
-                flexShrink: 0,
-              }}
-              onMouseEnter={(event) => {
-                event.currentTarget.style.color = "#e5484d";
-                event.currentTarget.style.borderColor = "color-mix(in srgb, #e5484d 40%, transparent)";
-              }}
-              onMouseLeave={(event) => {
-                event.currentTarget.style.color = "var(--text-dim)";
-                event.currentTarget.style.borderColor = "transparent";
-              }}
-            >
-              <TrashIcon />
-            </button>
-          )}
         </div>
 
         {/* The title: borderless, the way a document reads. */}
@@ -729,7 +706,7 @@ export function KanbanCardDetail(props: KanbanCardDetailProps) {
             if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229) return;
             event.preventDefault();
             if (draft) {
-              if (canCreate) createCard();
+              if (canCreate) void createCard();
             } else {
               save();
             }
@@ -836,7 +813,7 @@ export function KanbanCardDetail(props: KanbanCardDetailProps) {
               {backlog.moveLabel}
             </span>
           )}
-          {card && (
+          {card && hasTimestamp(card.updatedAt) && (
             <span style={{ fontSize: 10.5, color: "var(--text-dim)", marginLeft: "auto" }}>
               {t("kanban.detailUpdated", { time: relativeTime(card.updatedAt) })}
             </span>
@@ -890,7 +867,7 @@ export function KanbanCardDetail(props: KanbanCardDetailProps) {
                   if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
                   event.preventDefault();
                   if (draft) {
-                    if (canCreate) createCard();
+                    if (canCreate) void createCard();
                   } else {
                     save();
                   }
@@ -926,7 +903,7 @@ export function KanbanCardDetail(props: KanbanCardDetailProps) {
                     <button
                       type="button"
                       disabled={!canCreate}
-                      onClick={createCard}
+                      onClick={() => void createCard()}
                       style={{
                         padding: "4px 12px",
                         fontSize: 11.5,
@@ -1016,15 +993,16 @@ export function KanbanCardDetail(props: KanbanCardDetailProps) {
                     aria-hidden="true"
                     style={{ position: "absolute", left: 7, top: 6, bottom: 6, width: 1, background: "var(--border)" }}
                   />
-                  {activity.hasMore && (
+                  {hasOlder && (
                     <li style={{ listStyle: "none", paddingLeft: 24 }}>
                       <button
                         type="button"
-                        onClick={activity.loadOlder}
-                        disabled={activity.loadingOlder}
+                        data-kanban-load-older
+                        onClick={loadOlder}
+                        disabled={loadingOlder}
                         style={{ ...SEGMENT_BASE, padding: "1px 0", fontSize: 10.5, color: "var(--text-dim)" }}
                       >
-                        {activity.loadingOlder ? t("kanban.activityLoadingOlder") : t("kanban.activityLoadOlder")}
+                        {loadingOlder ? t("kanban.activityLoadingOlder") : t("kanban.activityLoadOlder")}
                       </button>
                     </li>
                   )}

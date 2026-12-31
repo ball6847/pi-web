@@ -16,8 +16,8 @@ const noop = () => {};
 
 const render = (lane, index) => renderToStaticMarkup(
   h(I18nProvider, null, h(ConfigLaneRow, {
-    lane, index, count: 0, dragged: false,
-    onGripPointerDown: noop, onMoveUp: noop, onMoveDown: noop, onRename: noop, onEditInstructions: noop, onDelete: noop,
+    lane, index, count: 0, dragged: false, onGripPointerDown: noop,
+    onMoveUp: noop, onMoveDown: noop, onRename: noop, onEditDescription: noop, onEditInstructions: noop, onDelete: noop,
   })),
 );
 const textareaOf = (html) => {
@@ -40,4 +40,20 @@ test("a lane without instructions renders an empty textarea; the fixed backlog r
   assert.ok(empty, "a work lane still offers the field");
   assert.match(empty, /^<textarea[^>]*><\/textarea>$/);
   assert.equal(textareaOf(render({ id: "lane-backlog", name: "Backlog", description: "", fixed: true }, 0)), null, "the backlog never injects");
+});
+
+test("a work lane has a drag grip; the fixed backlog keeps only its padlock", () => {
+  const work = render({ id: "lane-plan", name: "Plan", description: "" }, 2);
+  assert.match(work, /aria-label="Drag to reorder — Plan"/);
+  assert.match(work, /cursor:grab/);
+  const backlog = render({ id: "lane-backlog", name: "Backlog", description: "", fixed: true }, 0);
+  assert.doesNotMatch(backlog, /Drag to reorder/);
+});
+
+test("a work lane holds a description input seeded with its saved text; the fixed backlog renders none", () => {
+  const html = render({ id: "lane-plan", name: "Plan", description: "Planned work" }, 2);
+  assert.match(html, /data-kanban-lane-description="lane-plan"/);
+  assert.match(html, /value="Planned work"/);
+  const backlog = render({ id: "lane-backlog", name: "Backlog", description: "Waiting", fixed: true }, 0);
+  assert.doesNotMatch(backlog, /data-kanban-lane-description/);
 });

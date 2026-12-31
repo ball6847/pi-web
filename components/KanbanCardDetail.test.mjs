@@ -21,6 +21,7 @@ const { canRestInLane } = await createJiti(import.meta.url).import("../lib/kanba
 const { kanbanSessionOptions } = await createJiti(import.meta.url).import("../lib/kanban-sessions.ts");
 // The key a card is drawn by (PIW-7): the real one, so a fixture's shape must be real too.
 const { kanbanCardKey } = await createJiti(import.meta.url).import("../lib/kanban-types.ts");
+const { KANBAN_COMMENT_PAGE_LIMIT } = await createJiti(import.meta.url).import("../lib/kanban-tool-limits.ts");
 
 const text = await readFile(new URL("./KanbanCardDetail.tsx", import.meta.url), "utf8");
 const source = ts.createSourceFile("KanbanCardDetail.tsx", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -51,9 +52,16 @@ function setup(options = {}) {
     // The key plus the interpolation, so a test can name either.
     useI18n: () => ({ t: (key, params) => (params && params.lane !== undefined ? `${key}:${params.lane}` : key) }),
     useKanbanBoard: () => board,
-    useKanbanCardComments: () => ({ status: "ready", comments: options.comments ?? [], total: (options.comments ?? []).length }),
-    // The activity journal (another feature's route): an empty, ready page.
-    useKanbanCardActivity: () => ({ activity: [], total: 0, status: "ready", hasMore: false, loadingOlder: false, loadOlder: noop }),
+    useKanbanCardComments: () => options.commentsView ?? ({
+      status: "ready",
+      comments: options.comments ?? [],
+      total: (options.comments ?? []).length,
+      hasMore: false,
+      loadingOlder: false,
+      loadOlder: noop,
+    }),
+    // The activity journal (another feature's route): an empty, ready page by default.
+    useKanbanCardActivity: () => options.activity ?? ({ activity: [], total: 0, status: "ready", hasMore: false, loadingOlder: false, loadOlder: noop }),
     kanbanCardKey,
     canRestInLane,
     kanbanSessionOptions,
@@ -138,6 +146,14 @@ function sessionPicker(view) {
 function lanePicker(view) {
   return all(view.result, (node) => node.type === "button" && node.props["data-kanban-detail-lane"] === true)[0] ?? null;
 }
+function updatedLabel(view) {
+  return all(
+    view.result,
+    (node) => node.type === "span"
+      && typeof node.props.children?.[0] === "string"
+      && node.props.children[0].startsWith("kanban.detailUpdated"),
+  )[0] ?? null;
+}
 function menu(view) {
   return all(view.result, (node) => node.type === "CardMenu")[0] ?? null;
 }
@@ -160,7 +176,7 @@ function byline(ui, comment, options = {}) {
     comment,
     sessions: options.sessions ?? [session],
     onOpenSession: options.onOpenSession ?? noop,
-    onDelete: noop,
+    onDelete: options.onDelete ?? noop,
   });
 }
 
@@ -226,6 +242,38 @@ test("a linked card offers open and unlink, never a second start", (t) => {
 
   assert.equal(startButton(view), null, "one session, one card: a linked card starts nothing");
   assert.ok(all(view.result, (node) => node.type === "button" && node.props.title === "kanban.detailOpenSession")[0]);
+});
+
+test("saving a draft retargets the tab to the real card id the write answered", async (t) => {
+  const ui = setup();
+  t.after(() => ui.cleanup());
+  const created = [];
+  ui.context.kanbanAddCard = async (...args) => {
+    ui.calls.push(["kanbanAddCard", ...args]);
+    return { id: "real-card-9", title: "Draft title" };
+  };
+  const view = ui.render(boardOf([]), {
+    cardId: null,
+    draftLaneId: "lane-todo",
+    onCardCreated: (id, title) => created.push([id, title]),
+  });
+
+  const titleInput = all(view.result, (node) => node.type === "input" && node.props["aria-label"] === "kanban.cardFormTitle")[0];
+  titleInput.props.onChange({ target: { value: "Draft title" } });
+  view.flush();
+  const addButton = all(view.result, (node) => node.type === "button" && (node.props.children === "kanban.detailDraftAdd" || (Array.isArray(node.props.children) && node.props.children.includes("kanban.detailDraftAdd"))))[0];
+  assert.ok(addButton);
+  addButton.props.onClick();
+  await new Promise((resolve) => setImmediate(resolve));
+  view.flush();
+
+  assert.deepEqual(JSON.parse(JSON.stringify(ui.calls)), [[
+    "kanbanAddCard",
+    "/project",
+    "lane-todo",
+    { title: "Draft title", description: "", sessionId: null, sessionTitle: null },
+  ]]);
+  assert.deepEqual(JSON.parse(JSON.stringify(created)), [["real-card-9", "Draft title"]], "the tab follows the server's id, not the optimistic one");
 });
 
 test("the lane picker is a themed menu: every lane, the refused ones disabled with the rule", (t) => {
@@ -331,15 +379,152 @@ test("a missing source session is plain muted text with the stored id", (t) => {
   noTitle.unmount();
 });
 
-test("a browser note stays plain You with no session link", (t) => {
+test("a browser note stays plain You with no session link and keeps its delete control", (t) => {
   const ui = setup();
   t.after(() => ui.cleanup());
-  const view = byline(ui, agentComment({ author: "user", sessionId: null, sessionTitle: null }), { sessions: [] });
+  const deleted = [];
+  const view = byline(ui, agentComment({ author: "user", sessionId: null, sessionTitle: null }), {
+    sessions: [],
+    onDelete: (id) => deleted.push(id),
+  });
   t.after(() => view.unmount());
 
   assert.equal(sessionLink(view), null);
   assert.ok(all(view.result, (node) => node.type === "span" && node.props.children?.[0] === "kanban.detailCommentYou")[0]);
-  assert.equal(all(view.result, (node) => node.type === "button" && node.props.title === "kanban.detailCommentDelete").length, 1, "a browser note keeps its delete button");
+  const remove = all(view.result, (node) => node.type === "button" && node.props.title === "kanban.detailCommentDelete");
+  assert.equal(remove.length, 1, "a browser note keeps its delete button");
+  remove[0].props.onClick();
+  assert.deepEqual(deleted, ["comment-1"]);
+});
+
+test("an agent note has no delete control", (t) => {
+  const ui = setup();
+  t.after(() => ui.cleanup());
+  const view = byline(ui, agentComment(), { sessions: [] });
+  t.after(() => view.unmount());
+
+  assert.equal(all(view.result, (node) => node.type === "button" && node.props.title === "kanban.detailCommentDelete").length, 0);
+});
+
+test("the detail tab omits the Updated line until the card has a real timestamp", (t) => {
+  const ui = setup();
+  t.after(() => ui.cleanup());
+
+  const undated = ui.render(boardOf([card("lane-todo", { createdAt: 0, updatedAt: 0 })]));
+  assert.equal(updatedLabel(undated), null, "a zero timestamp is not rendered as decades ago");
+
+  const dated = ui.render(boardOf([card("lane-todo", { updatedAt: Date.now() - 60_000 })]));
+  assert.equal(updatedLabel(dated)?.props.children[0].startsWith("kanban.detailUpdated"), true);
+});
+
+test("the detail tab keeps card delete hidden", (t) => {
+  const ui = setup();
+  t.after(() => ui.cleanup());
+  const view = ui.render(boardOf([card("lane-todo")]));
+
+  assert.equal(
+    all(view.result, (node) => node.type === "button" && (node.props.title === "kanban.detailDelete" || node.props["aria-label"] === "kanban.detailDelete")).length,
+    0,
+    "card delete stays on the board card menu",
+  );
+});
+
+test("the detail tab deletes a browser comment through kanbanDeleteCardComment", (t) => {
+  const ui = setup({
+    commentsView: {
+      status: "ready",
+      comments: [
+        { id: "c1", cardId: "card-1", author: "user", sessionId: null, sessionTitle: null, body: "Note", createdAt: 10 },
+      ],
+      total: 1,
+      hasMore: false,
+      loadingOlder: false,
+      loadOlder: noop,
+    },
+  });
+  t.after(() => ui.cleanup());
+  const view = ui.render(boardOf([card("lane-todo")]));
+
+  const entry = all(view.result, (node) => node.type === ui.context.components.CommentEntry)[0];
+  assert.ok(entry);
+  entry.props.onDelete("c1");
+  assert.deepEqual(JSON.parse(JSON.stringify(ui.calls)), [["kanbanDeleteCardComment", "/project", "card-1", "c1"]]);
+});
+
+test("Load older paging appears for the comments and activity feeds and fetches both available pages", (t) => {
+  const ui = setup({
+    activity: {
+      activity: [
+        { id: "a1", cardId: "card-1", kind: "created", from: null, to: "Todo", actorSessionId: null, actorSessionTitle: null, createdAt: 0 },
+      ],
+      total: 100,
+      status: "ready",
+      hasMore: true,
+      loadingOlder: false,
+      loadOlder: () => ui.calls.push(["loadOlderActivity"]),
+    },
+    commentsView: {
+      status: "ready",
+      comments: [
+        { id: "c1", cardId: "card-1", author: "user", sessionId: null, sessionTitle: null, body: "Note", createdAt: 1 },
+      ],
+      total: 200,
+      hasMore: true,
+      loadingOlder: false,
+      loadOlder: () => ui.calls.push(["loadOlderComments"]),
+    },
+  });
+  t.after(() => ui.cleanup());
+  const view = ui.render(boardOf([card("lane-todo")]));
+
+  const controls = all(view.result, (node) => node.type === "button" && node.props["data-kanban-load-older"] === true);
+  assert.equal(controls.length, 1);
+  assert.equal(controls[0].props.disabled, false);
+  assert.deepEqual(controls[0].props.children, ["kanban.activityLoadOlder"]);
+  controls[0].props.onClick();
+  assert.deepEqual(ui.calls, [["loadOlderComments"], ["loadOlderActivity"]]);
+});
+
+test("Load older paging appears after a 20-comment first page when the thread has 25", (t) => {
+  const comments = Array.from({ length: KANBAN_COMMENT_PAGE_LIMIT }, (_, index) => ({
+    id: `c${index + 1}`,
+    cardId: "card-1",
+    author: "user",
+    sessionId: null,
+    sessionTitle: null,
+    body: `Note ${index + 1}`,
+    createdAt: index + 1,
+  }));
+  let ui;
+  ui = setup({
+    commentsView: {
+      status: "ready",
+      comments,
+      total: comments.length + 5,
+      hasMore: true,
+      loadingOlder: false,
+      loadOlder: () => ui.calls.push(["loadOlderComments"]),
+    },
+  });
+  t.after(() => ui.cleanup());
+  const view = ui.render(boardOf([card("lane-todo")]));
+
+  const controls = all(view.result, (node) => node.type === "button" && node.props["data-kanban-load-older"] === true);
+  assert.equal(controls.length, 1, "20 of 25 comments leaves older rows to load");
+  assert.equal(controls[0].props.disabled, false);
+  controls[0].props.onClick();
+  assert.deepEqual(ui.calls, [["loadOlderComments"]]);
+});
+
+test("Load older paging hides when neither feed has older rows", (t) => {
+  const ui = setup();
+  t.after(() => ui.cleanup());
+  const view = ui.render(boardOf([card("lane-todo")]));
+
+  assert.equal(
+    all(view.result, (node) => node.type === "button" && node.props["data-kanban-load-older"] === true).length,
+    0,
+  );
 });
 
 test("every authored body in the tab keeps its line breaks, notes included", () => {

@@ -1,8 +1,7 @@
 /**
  * Client-safe types and constants of the kanban domain: one board per project,
- * stored server-side under pi's shared agent storage
- * (`<agentDir>/kanban/<encoded-project-root>/kanban.json`, `lib/kanban-store.ts`).
- * No node: imports here; the rules live in `lib/kanban-shared.ts`.
+ * served by kanban-core over HTTP. No node: imports here; the rules live in
+ * `lib/kanban-shared.ts`.
  */
 
 export interface KanbanLane {
@@ -33,6 +32,8 @@ export interface KanbanCard {
   title: string;
   description: string;
   laneId: string;
+  /** Dense 0-based order within the card's lane; cards in a lane sort by position. */
+  position?: number;
   /** The linked pi session id, or null for a sessionless card. */
   sessionId: string | null;
   /** Display name of the session, snapshotted at link time and kept after an unlink. */
@@ -141,8 +142,11 @@ export interface KanbanActivityResponse {
   revision: number;
 }
 
-/** `GET /api/kanban/activity` answers at most this many rows per request. */
-export const KANBAN_ACTIVITY_PAGE_LIMIT = 50;
+/** `GET /api/kanban/activity` default page size and the client's requested page size. */
+export const KANBAN_ACTIVITY_PAGE_LIMIT = 10;
+
+/** The activity page limit ceiling the route accepts, matching kanban-core. */
+export const KANBAN_ACTIVITY_PAGE_MAX = 50;
 
 /** Events kept per card; the oldest are dropped as new ones are written. */
 export const KANBAN_ACTIVITY_KEEP = 200;
@@ -183,7 +187,7 @@ export function kanbanCardKey(board: Pick<KanbanBoard, "cardPrefix">, card: Pick
 
 /**
  * The last version the replaced JSON storage wrote. Its files are frozen at 1
- * and imported leniently (`parseJsonBoard` in `lib/kanban-store.ts`); a JSON
+ * and imported leniently (`parseJsonBoard`, formerly in the removed local store); a JSON
  * board claiming a higher version is from a newer pi-web and stays in place.
  */
 export const KANBAN_JSON_SCHEMA_VERSION = 1;
@@ -245,7 +249,7 @@ export type KanbanAction =
   | { action: "add-card"; laneId: string; title: string; description?: string; sessionId?: string | null; sessionTitle?: string | null; cardId?: string }
   | { action: "edit-card"; cardId: string; title?: string; description?: string }
   | { action: "delete-card"; cardId: string }
-  | { action: "move-card"; cardId: string; laneId: string; beforeCardId?: string | null }
+  | { action: "move-card"; cardId: string; laneId: string; beforeCardId?: string | null; position?: number }
   | { action: "advance-card"; cardId: string }
   | { action: "link-session"; cardId: string; sessionId: string; sessionTitle: string }
   | { action: "unlink-session"; cardId: string }
@@ -257,7 +261,7 @@ export type KanbanAction =
   | { action: "reorder-lane"; laneId: string; toIndex: number }
   | { action: "delete-lane"; laneId: string }
   | { action: "set-card-prefix"; prefix: string }
-  | { action: "set-notice"; template?: string; reminderTurns?: number };
+  | { action: "set-notice"; template?: string; reminderTurns?: number | null };
 
 /**
  * A write about a card's comments. It is deliberately NOT a `KanbanAction`: a
@@ -267,7 +271,7 @@ export type KanbanAction =
  */
 export type KanbanCommentAction =
   | { action: "add-comment"; cardId: string; body: string }
-  | { action: "delete-comment"; commentId: string };
+  | { action: "delete-comment"; cardId: string; commentId: string };
 
 /** Everything `POST /api/kanban` accepts. */
 export type KanbanRequest = KanbanAction | KanbanCommentAction;
@@ -293,10 +297,67 @@ export const KANBAN_ACTION_NAMES: readonly KanbanActionName[] = [
   "set-notice",
 ];
 
+/** How the path resolved to its board: explicit binding, git remote, or nothing. */
+export type KanbanBoardSourceMode = "bound" | "auto" | "none";
+
+export interface KanbanBoardSource {
+  mode: KanbanBoardSourceMode;
+  boardId?: string;
+  cardPrefix?: string;
+  remoteUrl?: string | null;
+}
+
 /** The route's answer to a read and to every successful mutation. */
 export interface KanbanBoardResponse {
   board: KanbanBoard;
   revision: number;
+  /** The real id of the card created by add-card / create-card-for-session. */
+  createdCardId?: string;
+  /** The resolved board identity and whether it came from an explicit path binding or git remote. */
+  boardSource?: KanbanBoardSource;
+}
+
+export type KanbanFailureCode =
+  | "cwd-invalid"
+  | "cwd-denied"
+  | "cwd-not-directory"
+  | "session-missing"
+  | "refused"
+  | "locked"
+  | "unsupported-schema"
+  | "internal";
+
+export interface KanbanFailure {
+  ok: false;
+  code: KanbanFailureCode;
+  error: string;
+  /** Present on board read failures that still know the path has no board (no git remote). */
+  boardSource?: KanbanBoardSource;
+}
+
+export type KanbanBoardResult =
+  | { ok: true; board: KanbanBoard; revision: number; createdCardId?: string; boardSource?: KanbanBoardSource }
+  | KanbanFailure;
+
+export interface KanbanBindingState {
+  boardId: string | null;
+  source: "bound" | "auto";
+  resolvedBoardId?: string;
+  resolvedRemoteUrl?: string;
+  resolvedSource?: "bound" | "git" | "none";
+}
+
+export interface KanbanBindingBoardSummary {
+  boardId: string;
+  cardPrefix: string;
+  revision: number;
+}
+
+export interface KanbanBindingResponse {
+  ok: true;
+  binding: KanbanBindingState;
+  boards?: KanbanBindingBoardSummary[];
+  boardsError?: string;
 }
 
 /**
@@ -306,5 +367,5 @@ export interface KanbanBoardResponse {
  * a second link.
  */
 export type KanbanAttachOutcome =
-  | { ok: true; board: KanbanBoard; revision: number }
+  | { ok: true; board: KanbanBoard; revision: number; boardSource?: KanbanBoardSource }
   | { ok: false; error: string; code?: string };

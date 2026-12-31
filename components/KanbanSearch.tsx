@@ -73,6 +73,9 @@ export function KanbanSearchStyles() {
     .kanban-board-heading > svg { flex-shrink: 0; }
     .kanban-board-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 600; color: var(--text); }
     .kanban-board-count { flex-shrink: 0; color: var(--text-dim); font-size: 11px; font-variant-numeric: tabular-nums; }
+    .kanban-board-binding-chip { max-width: 190px; }
+    .kanban-board-binding-chip:hover { filter: brightness(1.08); }
+    .kanban-board-binding-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     .kanban-search-field { display: flex; align-items: center; gap: 6px; min-width: 0; height: 28px; padding: 0 7px; border: 1px solid var(--border); border-radius: 7px; color: var(--text-dim); background: var(--bg); }
     .kanban-search-field:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
     .kanban-search-field > svg { flex-shrink: 0; }
@@ -93,6 +96,7 @@ export function KanbanSearchStyles() {
       .kanban-board-configure { grid-column: 2; grid-row: 1; }
     }
     @media (max-width: 640px), (pointer: coarse) {
+      .kanban-board-binding-chip { max-width: 132px; }
       .kanban-search-field { height: 36px; }
       /* 16px keeps Safari from zooming on focus; scale only the text field to
          a visual 14px. Inverse dimensions preserve its full-width tap area. */
