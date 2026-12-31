@@ -11,7 +11,7 @@ import {
 } from "./kanban-core-client";
 import { resolveKanbanCoreDeviceId } from "./kanban-core-device";
 import { createKanbanCoreProjectResolver, type KanbanCoreProjectResolver } from "./kanban-core-project";
-import type { KanbanActivity, KanbanBoard, KanbanBoardResult, KanbanCard, KanbanComment, KanbanFailure, KanbanFailureCode, KanbanLane } from "./kanban-types";
+import type { KanbanActivity, KanbanBoard, KanbanBoardNotice, KanbanBoardResult, KanbanCard, KanbanComment, KanbanFailure, KanbanFailureCode, KanbanLane } from "./kanban-types";
 import { defaultCardPrefix, defaultLanes } from "./kanban-types";
 import { resolveProject } from "./worktree";
 
@@ -86,12 +86,21 @@ function emptyBoard(projectDir: string): KanbanBoard {
 }
 
 function laneFromOverview(lane: KanbanCoreLaneOverview): KanbanLane {
+  const instructions = typeof lane.instructions === "string" ? lane.instructions.trim() : "";
   return {
     id: lane.id,
     name: lane.name,
     description: lane.description,
+    ...(instructions ? { instructions: lane.instructions } : {}),
     ...(lane.fixed === undefined ? {} : { fixed: lane.fixed }),
   };
+}
+
+function noticeFromOverview(overview: Pick<KanbanCoreBoardOverview, "noticeTemplate" | "noticeReminderTurns">): KanbanBoardNotice | undefined {
+  const template = typeof overview.noticeTemplate === "string" ? overview.noticeTemplate : "";
+  const reminderTurns = typeof overview.noticeReminderTurns === "number" ? overview.noticeReminderTurns : 0;
+  if (!template.trim() && reminderTurns === 0) return undefined;
+  return { template, reminderTurns };
 }
 
 function cardNumberFromKey(key: string): number {
@@ -166,6 +175,7 @@ function assembleBoard(
   overview: KanbanCoreBoardOverview,
   cards: KanbanCard[],
 ): KanbanBoardResult {
+  const notice = noticeFromOverview(overview);
   return {
     ok: true,
     board: {
@@ -175,6 +185,7 @@ function assembleBoard(
       cardPrefix: overview.cardPrefix,
       nextCardNumber: nextCardNumber(cards),
       cardPrefixAliases: [],
+      ...(notice ? { notice } : {}),
     },
     revision: overview.revision,
   };
@@ -276,6 +287,7 @@ export async function readKanbanCoreNoticeBoard(
     if (!overview.ok) return failureFromCore(overview, runtime.apiKey);
     const projectDir = (await resolveProject(cwd)).projectRoot;
     const current = overview.data.currentCard === null ? null : cardFromCore(overview.data.currentCard);
+    const notice = noticeFromOverview(overview.data);
     return {
       ok: true,
       board: {
@@ -285,6 +297,7 @@ export async function readKanbanCoreNoticeBoard(
         cardPrefix: overview.data.cardPrefix,
         nextCardNumber: current === null ? 1 : current.number + 1,
         cardPrefixAliases: [],
+        ...(notice ? { notice } : {}),
       },
       revision: overview.data.revision,
     };

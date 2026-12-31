@@ -18,22 +18,39 @@ import { SpinnerIcon } from "./SidebarIcons";
 import { isRealResize, readViewport, useFloatingPlacement, type ViewportSize } from "@/hooks/useFloatingPlacement";
 import { placeSidebarMenu } from "./SidebarMenu";
 import type { SessionInfo } from "@/lib/types";
+import { listenForStackedDialogEscape } from "@/lib/stacked-dialog";
 import {
   type KanbanBoard as KanbanBoardData,
   type KanbanCard,
   type KanbanLane,
+  KANBAN_PREFIX_MAX,
   kanbanCardKey,
+  normalizeKanbanPrefix,
 } from "@/lib/kanban-types";
 import { copyText } from "@/lib/clipboard";
-import { cardsOfLane } from "@/lib/kanban-shared";
+import {
+  cardsOfLane,
+  KANBAN_NOTICE_TEMPLATE_DEFAULT,
+  kanbanBoardNotice,
+  kanbanNoticeValues,
+  renderKanbanNoticeTemplate,
+} from "@/lib/kanban-shared";
 import { kanbanDescriptionExcerpt, normalizeKanbanQuery, searchKanbanBoard } from "@/lib/kanban-search";
 import { KanbanSearchField, KanbanSearchStyles, KanbanSearchText } from "./KanbanSearch";
 import { KanbanCardKeyChip } from "./KanbanCardKeyChip";
 import { kanbanSessionOptions, type KanbanSessionOption as SessionOption } from "@/lib/kanban-sessions";
+import { KANBAN_LANE_INSTRUCTIONS_MAX, KANBAN_NOTICE_TEMPLATE_MAX, KANBAN_REMINDER_TURNS_MAX } from "@/lib/kanban-tool-limits";
 import {
   kanbanAddCard,
+  kanbanAddLane,
+  kanbanDeleteLane,
+  kanbanEditLane,
   kanbanLinkCard,
   kanbanMoveCard,
+  kanbanMoveLane,
+  kanbanRenameLane,
+  kanbanSetCardPrefix,
+  kanbanSetNotice,
   kanbanUnlinkCard,
   kanbanUpdateCard,
   useKanbanBoardStatus,
@@ -1188,6 +1205,498 @@ export function LaneColumn({
   );
 }
 
+// -- lane configuration ----------------------------------------------------------
+
+function LaneConfig({
+  board,
+  projectDir,
+  projectName,
+  error,
+  onClose,
+}: {
+  board: KanbanBoardData;
+  projectDir: string;
+  projectName: string;
+  error?: string;
+  onClose(): void;
+}) {
+  const { t } = useI18n();
+  const closeRef = useRef<HTMLButtonElement | null>(null);
+  const [newName, setNewName] = useState("");
+  // The agent notice: the card line a run gets, and how often it is repeated.
+  const boardNotice = kanbanBoardNotice(board);
+  const [template, setTemplate] = useState(boardNotice.template);
+  const [turns, setTurns] = useState(String(boardNotice.reminderTurns));
+  useEffect(() => {
+    setTemplate(boardNotice.template);
+    setTurns(String(boardNotice.reminderTurns));
+  }, [boardNotice.template, boardNotice.reminderTurns]);
+  const saveTemplate = () => {
+    const next = template.slice(0, KANBAN_NOTICE_TEMPLATE_MAX);
+    setTemplate(next);
+    if (next === boardNotice.template) return;
+    kanbanSetNotice(projectDir, { template: next });
+  };
+  const saveTurns = () => {
+    const parsed = Number.parseInt(turns, 10);
+    const next = Number.isFinite(parsed) ? Math.min(KANBAN_REMINDER_TURNS_MAX, Math.max(0, parsed)) : boardNotice.reminderTurns;
+    setTurns(String(next));
+    if (next === boardNotice.reminderTurns) return;
+    kanbanSetNotice(projectDir, { reminderTurns: next });
+  };
+  // A card to preview the line on: the newest one with a session, else the newest
+  // card of any lane. No card on the board means there is nothing to show.
+  const previewCard = board.cards.find((card) => card.sessionId !== null) ?? board.cards[board.cards.length - 1] ?? null;
+  const preview = previewCard
+    ? renderKanbanNoticeTemplate(template, kanbanNoticeValues(board.lanes, previewCard, kanbanCardKey(board, previewCard)))
+    : "";
+  // The card-key prefix: typed here, saved on Enter or blur like a lane's name.
+  const [prefix, setPrefix] = useState(board.cardPrefix);
+  useEffect(() => {
+    setPrefix(board.cardPrefix);
+  }, [board.cardPrefix]);
+  const normalizedPrefix = normalizeKanbanPrefix(prefix);
+  const savePrefix = () => {
+    const next = normalizeKanbanPrefix(prefix);
+    if (!next || next === board.cardPrefix) {
+      // An invalid field springs back to what the board actually uses.
+      if (!next) setPrefix(board.cardPrefix);
+      return;
+    }
+    kanbanSetCardPrefix(projectDir, next);
+  };
+
+  useEffect(() => {
+    const stop = listenForStackedDialogEscape(document, onClose);
+    closeRef.current?.focus();
+    return stop;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const cardCount = (laneId: string) => cardsOfLane(board, laneId).length;
+
+  return createPortal(
+    <div
+      style={{ position: "fixed", inset: 0, zIndex: 600, background: "rgba(0,0,0,0.4)", display: "grid", placeItems: "center", padding: 16 }}
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("kanban.configureTitle", { name: projectName })}
+        style={{
+          width: "min(520px, 100%)",
+          maxHeight: "80dvh",
+          display: "flex",
+          flexDirection: "column",
+          background: "var(--bg-panel)",
+          border: "1px solid var(--border)",
+          borderRadius: 12,
+          boxShadow: "0 18px 44px rgba(0,0,0,0.22)",
+          overflow: "hidden",
+        }}
+      >
+        <div style={{ flexShrink: 0, display: "flex", alignItems: "center", gap: 8, padding: "12px 14px", borderBottom: "1px solid var(--border)" }}>
+          <KanbanIcon size={14} />
+          <span style={{ fontSize: 13, fontWeight: 600, color: "var(--text)" }}>{t("kanban.configureTitle", { name: projectName })}</span>
+          <span style={{ flex: 1 }} />
+          <button
+            ref={closeRef}
+            type="button"
+            className="file-viewer-icon-button"
+            style={{ border: "none" }}
+            aria-label={t("kanban.configureClose")}
+            onClick={onClose}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+          </button>
+        </div>
+        {error && (
+          <p role="alert" data-kanban-configure-error style={{ flexShrink: 0, margin: 0, padding: "8px 14px", fontSize: 11.5, lineHeight: 1.5, color: "var(--danger)", borderBottom: "1px solid var(--border)" }}>
+            {error}
+          </p>
+        )}
+        <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: 12, display: "flex", flexDirection: "column", gap: 6 }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6, paddingBottom: 10, borderBottom: "1px solid var(--border)" }}>
+            <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: 0.5, textTransform: "uppercase", color: "var(--text-dim)" }}>
+              {t("kanban.configureCards")}
+            </span>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <label htmlFor="kanban-card-prefix" style={{ fontSize: 11.5, color: "var(--text-muted)", flexShrink: 0 }}>
+                {t("kanban.configurePrefix")}
+              </label>
+              <input
+                id="kanban-card-prefix"
+                value={prefix}
+                maxLength={KANBAN_PREFIX_MAX}
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(event) => setPrefix(event.target.value.toUpperCase())}
+                onBlur={savePrefix}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    savePrefix();
+                    event.currentTarget.blur();
+                  }
+                }}
+                style={{
+                  width: 110,
+                  padding: "5px 8px",
+                  fontSize: 12,
+                  fontFamily: "var(--font-mono)",
+                  letterSpacing: 0.4,
+                  color: "var(--text)",
+                  background: "var(--bg)",
+                  border: `1px solid ${normalizedPrefix ? "var(--border)" : "#e5484d"}`,
+                  borderRadius: 6,
+                  outline: "none",
+                }}
+              />
+              <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-dim)" }}>
+                {normalizedPrefix ? `${normalizedPrefix}-${board.nextCardNumber}` : t("kanban.configurePrefixInvalid")}
+              </span>
+            </div>
+            <p style={{ margin: 0, fontSize: 11, lineHeight: 1.6, color: "var(--text-dim)" }}>
+              {t("kanban.configurePrefixHint")}
+              {board.cardPrefixAliases?.length ? ` ${t("kanban.configurePrefixAliases", { list: board.cardPrefixAliases.join(", ") })}` : ""}
+            </p>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6, paddingBottom: 10, borderBottom: "1px solid var(--border)" }}>
+            <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: 0.5, textTransform: "uppercase", color: "var(--text-dim)" }}>
+              {t("kanban.configureNotice")}
+            </span>
+            <textarea
+              value={template}
+              onChange={(event) => setTemplate(event.target.value)}
+              onBlur={saveTemplate}
+              onKeyDown={(event) => {
+                // Enter keeps the newline; Ctrl/Cmd+Enter saves, as the lane rows do.
+                if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                  event.preventDefault();
+                  event.currentTarget.blur();
+                }
+              }}
+              maxLength={KANBAN_NOTICE_TEMPLATE_MAX}
+              rows={3}
+              spellCheck={false}
+              placeholder={t("kanban.configureNoticeTemplatePlaceholder", { default: KANBAN_NOTICE_TEMPLATE_DEFAULT })}
+              aria-label={t("kanban.configureNoticeTemplate")}
+              data-kanban-notice-template
+              style={{
+                width: "100%",
+                minHeight: 54,
+                resize: "vertical",
+                padding: "6px 8px",
+                fontSize: 11.5,
+                lineHeight: 1.6,
+                fontFamily: "var(--font-mono)",
+                color: "var(--text-muted)",
+                background: "var(--bg)",
+                border: "1px solid var(--border)",
+                borderRadius: 6,
+                outline: "none",
+                boxSizing: "border-box",
+              }}
+            />
+            <p style={{ margin: 0, fontSize: 11, lineHeight: 1.6, color: "var(--text-dim)" }}>
+              {t("kanban.configureNoticeTemplateHint")}
+            </p>
+            {preview && (
+              <p data-kanban-notice-preview style={{ margin: 0, padding: "6px 8px", fontSize: 11, lineHeight: 1.6, color: "var(--text-muted)", background: "var(--bg-hover)", borderRadius: 6, whiteSpace: "pre-wrap" }}>
+                {preview}
+              </p>
+            )}
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <label htmlFor="kanban-notice-turns" style={{ fontSize: 11.5, color: "var(--text-muted)", flexShrink: 0 }}>
+                {t("kanban.configureNoticeReminder")}
+              </label>
+              <input
+                id="kanban-notice-turns"
+                value={turns}
+                inputMode="numeric"
+                autoComplete="off"
+                onChange={(event) => setTurns(event.target.value.replace(/[^0-9]/g, ""))}
+                onBlur={saveTurns}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    saveTurns();
+                    event.currentTarget.blur();
+                  }
+                }}
+                data-kanban-notice-turns
+                style={{
+                  width: 56,
+                  padding: "5px 8px",
+                  fontSize: 12,
+                  fontFamily: "var(--font-mono)",
+                  textAlign: "center",
+                  color: "var(--text)",
+                  background: "var(--bg)",
+                  border: "1px solid var(--border)",
+                  borderRadius: 6,
+                  outline: "none",
+                }}
+              />
+              <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>{t("kanban.configureNoticeReminderUnit")}</span>
+            </div>
+            <p style={{ margin: 0, fontSize: 11, lineHeight: 1.6, color: "var(--text-dim)" }}>
+              {t("kanban.configureNoticeReminderHint", { max: String(KANBAN_REMINDER_TURNS_MAX) })}
+            </p>
+          </div>
+          {board.lanes.map((lane, index) => (
+            <ConfigLaneRow
+              key={lane.id}
+              lane={lane}
+              index={index}
+              isLast={index === board.lanes.length - 1}
+              count={cardCount(lane.id)}
+              onMoveUp={() => kanbanMoveLane(projectDir, lane.id, -1)}
+              onMoveDown={() => kanbanMoveLane(projectDir, lane.id, 1)}
+              onRename={(name) => kanbanRenameLane(projectDir, lane.id, name)}
+              onEditDescription={(description) => kanbanEditLane(projectDir, lane.id, { description })}
+              onEditInstructions={(instructions) => kanbanEditLane(projectDir, lane.id, { instructions })}
+              onDelete={() => kanbanDeleteLane(projectDir, lane.id)}
+            />
+          ))}
+          <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
+            <input
+              value={newName}
+              onChange={(event) => setNewName(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && newName.trim()) {
+                  kanbanAddLane(projectDir, newName);
+                  setNewName("");
+                }
+              }}
+              placeholder={t("kanban.configureNamePlaceholder")}
+              style={{
+                flex: 1,
+                minWidth: 0,
+                padding: "5px 8px",
+                fontSize: 12,
+                color: "var(--text)",
+                background: "var(--bg)",
+                border: "1px solid var(--border)",
+                borderRadius: 6,
+                outline: "none",
+              }}
+            />
+            <button
+              type="button"
+              disabled={!newName.trim()}
+              onClick={() => {
+                kanbanAddLane(projectDir, newName);
+                setNewName("");
+              }}
+              style={{
+                padding: "5px 12px",
+                fontSize: 12,
+                fontWeight: 600,
+                color: newName.trim() ? "var(--accent-contrast)" : "var(--text-dim)",
+                background: newName.trim() ? "var(--accent)" : "var(--bg-hover)",
+                border: "none",
+                borderRadius: 6,
+                cursor: newName.trim() ? "pointer" : "default",
+              }}
+            >
+              {t("kanban.configureAdd")}
+            </button>
+          </div>
+          <p style={{ margin: "10px 0 0", fontSize: 11, lineHeight: 1.6, color: "var(--text-dim)" }}>{t("kanban.configureNote")}</p>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+export function ConfigLaneRow({
+  lane,
+  index,
+  isLast = false,
+  count,
+  onMoveUp,
+  onMoveDown,
+  onRename,
+  onEditDescription,
+  onEditInstructions,
+  onDelete,
+}: {
+  lane: KanbanLane;
+  index: number;
+  isLast?: boolean;
+  count: number;
+  onMoveUp(): void;
+  onMoveDown(): void;
+  onRename(name: string): void;
+  onEditDescription(description: string): void;
+  /** Saves the lane's model-facing instructions (empty clears). */
+  onEditInstructions(instructions: string): void;
+  onDelete(): void;
+}) {
+  const { t } = useI18n();
+  const [draft, setDraft] = useState(lane.name);
+  const [description, setDescription] = useState(lane.description);
+  const [instructions, setInstructions] = useState(lane.instructions ?? "");
+  const removable = !lane.fixed && count === 0;
+  const upDisabled = index <= 1 || lane.fixed;
+  const downDisabled = lane.fixed || isLast;
+  const saveDescription = () => {
+    const current = lane.description ?? "";
+    if (description.trim() !== current.trim()) onEditDescription(description.trim());
+    else if (description !== current) setDescription(current);
+  };
+  const saveInstructions = () => {
+    const current = lane.instructions ?? "";
+    if (instructions.trim() !== current.trim()) onEditInstructions(instructions.trim());
+    else if (instructions !== current) setInstructions(current);
+  };
+
+  return (
+    <div
+      data-kanban-config-row={lane.id}
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        gap: 4,
+        padding: "4px 8px",
+        border: "1px solid var(--border)",
+        borderRadius: 8,
+        background: "var(--bg)",
+      }}
+    >
+      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+      {lane.fixed && (
+        <span style={{ flexShrink: 0, width: 14, display: "grid", placeItems: "center", color: "var(--text-dim)" }} aria-hidden="true">
+          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+            <rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" />
+          </svg>
+        </span>
+      )}
+      <GhostButton width={20} size={11} disabled={upDisabled} title={t("kanban.configureMoveUp")} ariaLabel={`${t("kanban.configureMoveUp")} — ${lane.name}`} onClick={(e) => { e.stopPropagation(); onMoveUp(); }} icon={
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15" /></svg>
+      } />
+      <GhostButton width={20} size={11} disabled={downDisabled} title={t("kanban.configureMoveDown")} ariaLabel={`${t("kanban.configureMoveDown")} — ${lane.name}`} onClick={(e) => { e.stopPropagation(); onMoveDown(); }} icon={
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9" /></svg>
+      } />
+      {lane.fixed ? (
+        <span style={{ fontSize: 12, fontWeight: 600, color: "var(--text-muted)", flex: 1 }}>{lane.name}</span>
+      ) : (
+        <input
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+          onBlur={() => {
+            if (draft.trim() && draft !== lane.name) onRename(draft);
+            else setDraft(lane.name);
+          }}
+          onKeyDown={(event) => { if (event.key === "Enter") (event.target as HTMLInputElement).blur(); }}
+          aria-label={t("kanban.configureNamePlaceholder")}
+          style={{
+            flex: 1,
+            minWidth: 0,
+            padding: "4px 8px",
+            fontSize: 12,
+            fontWeight: 600,
+            color: "var(--text)",
+            background: "var(--bg-panel)",
+            border: "1px solid var(--border)",
+            borderRadius: 6,
+            outline: "none",
+          }}
+        />
+      )}
+      <span style={{ fontSize: 10.5, color: "var(--text-dim)", fontVariantNumeric: "tabular-nums", flexShrink: 0 }}>
+        {t("kanban.configureLaneCount", { count })}
+      </span>
+      <span style={{ flex: 1 }} />
+      <GhostButton
+        width={20}
+        size={12}
+        disabled={!removable}
+        title={removable ? t("kanban.configureRemove") : t("kanban.configureRemoveBlocked", { count })}
+        ariaLabel={`${t("kanban.configureRemove")} — ${lane.name}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onDelete();
+        }}
+        icon={
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M3 6h18" /><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" /><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+          </svg>
+        }
+      />
+      </div>
+      {!lane.fixed && (
+        <>
+          <input
+            value={description}
+            onChange={(event) => setDescription(event.target.value)}
+            onBlur={saveDescription}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                (event.target as HTMLInputElement).blur();
+              }
+            }}
+            placeholder={t("kanban.detailDescription")}
+            aria-label={`${t("kanban.detailDescription")} — ${lane.name}`}
+            data-kanban-lane-description={lane.id}
+            style={{
+              margin: "0 2px 2px 34px",
+              width: "calc(100% - 36px)",
+              padding: "5px 8px",
+              fontSize: 11.5,
+              lineHeight: 1.5,
+              fontFamily: "inherit",
+              color: "var(--text-muted)",
+              background: "var(--bg-panel)",
+              border: "1px solid var(--border)",
+              borderRadius: 6,
+              outline: "none",
+            }}
+          />
+          <textarea
+            value={instructions}
+            onChange={(event) => setInstructions(event.target.value)}
+            onBlur={saveInstructions}
+            onKeyDown={(event) => {
+              // Enter keeps the newline; Ctrl/Cmd+Enter saves, as the name field's Enter does.
+              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault();
+                (event.target as HTMLTextAreaElement).blur();
+              }
+            }}
+            maxLength={KANBAN_LANE_INSTRUCTIONS_MAX}
+            rows={2}
+            placeholder={t("kanban.configureInstructionsPlaceholder")}
+            aria-label={`${t("kanban.configureInstructionsPlaceholder")} — ${lane.name}`}
+            data-kanban-lane-instructions={lane.id}
+            style={{
+              margin: "0 2px 2px 34px",
+              width: "calc(100% - 36px)",
+              minHeight: 38,
+              resize: "vertical",
+              padding: "5px 8px",
+              fontSize: 11.5,
+              lineHeight: 1.5,
+              fontFamily: "inherit",
+              color: "var(--text-muted)",
+              background: "var(--bg-panel)",
+              border: "1px solid var(--border)",
+              borderRadius: 6,
+              outline: "none",
+            }}
+          />
+        </>
+      )}
+    </div>
+  );
+}
+
 function BoardNotice({ error, onRetry }: { error: string; onRetry(): void }) {
   const { t } = useI18n();
   return (
@@ -1231,12 +1740,18 @@ function BoardNotice({ error, onRetry }: { error: string; onRetry(): void }) {
 
 /** The frame of the board (header, content area) while there is no board to draw: the lanes arrive into the same box. */
 function BoardShell({ projectName, query, onQueryChange, children }: Pick<KanbanBoardProps, "projectName" | "query" | "onQueryChange"> & { children: React.ReactNode }) {
+  const { t } = useI18n();
+  const mobile = useIsMobile();
   return (
     <div className="kanban-board" style={{ height: "100%", display: "flex", flexDirection: "column", background: "var(--bg)", minWidth: 0 }}>
       <KanbanSearchStyles />
       <header className="kanban-board-header">
         <div className="kanban-board-heading"><KanbanIcon size={15} style={{ color: "var(--accent)" }} /><span className="kanban-board-name" title={projectName}>{projectName}</span></div>
         <KanbanSearchField query={query} onQueryChange={onQueryChange} disabled />
+        <button type="button" className="kanban-board-configure" disabled aria-label={t("kanban.boardConfigure")}
+          style={{ display: "inline-flex", alignItems: "center", gap: 6, height: 28, padding: "0 10px", fontSize: 11.5, color: "var(--text-dim)", background: "none", border: "1px solid var(--border)", borderRadius: 7 }}>
+          <span aria-hidden="true" style={{ display: "inline-block", width: 12 }}>…</span>{!mobile && t("kanban.boardConfigure")}
+        </button>
       </header>
       {children}
     </div>
@@ -1248,7 +1763,7 @@ export function KanbanBoard(props: KanbanBoardProps) {
   const { t } = useI18n();
   const { status, error, retry } = useKanbanBoardStatus(projectDir);
   const notice = status === "error" ? <BoardNotice error={error ?? ""} onRetry={retry} /> : null;
-  if (board) return <KanbanBoardView {...props} board={board} notice={notice} />;
+  if (board) return <KanbanBoardView {...props} board={board} notice={notice} boardError={error} />;
   return (
     <BoardShell projectName={projectName} query={props.query} onQueryChange={props.onQueryChange}>
       {notice}
@@ -1261,13 +1776,14 @@ export function KanbanBoard(props: KanbanBoardProps) {
   );
 }
 
-export function KanbanBoardView(props: KanbanBoardProps & { board: KanbanBoardData; notice: React.ReactNode }) {
-  const { board, projectDir, projectName, sessions, runningSessionIds, awaitingInputSessionIds, unreadSessionIds, highlightCardId, query, onQueryChange, onOpenSession, onStartSession, onOpenCard, onNewCard, notice } = props;
+export function KanbanBoardView(props: KanbanBoardProps & { board: KanbanBoardData; notice: React.ReactNode; boardError?: string }) {
+  const { board, projectDir, projectName, sessions, runningSessionIds, awaitingInputSessionIds, unreadSessionIds, highlightCardId, query, onQueryChange, onOpenSession, onStartSession, onOpenCard, onNewCard, notice, boardError } = props;
   const { t } = useI18n();
   const mobile = useIsMobile();
   // One lane at a time on phones: the column row is 240px-wide columns, and a
   // half-visible neighbour reads as a broken board. A tab strip switches lanes.
   const [mobileLaneId, setMobileLaneId] = useState<string | null>(null);
+  const [configOpen, setConfigOpen] = useState(false);
   const [formFor, setFormFor] = useState<{ laneId: string; cardId: string | null } | null>(null);
   const search = useMemo(() => searchKanbanBoard(board, query, formFor?.cardId), [board, query, formFor?.cardId]);
   const filtering = search.active;
@@ -1483,6 +1999,36 @@ export function KanbanBoardView(props: KanbanBoardProps & { board: KanbanBoardDa
           </span>
         </div>
         <KanbanSearchField query={query} onQueryChange={onQueryChange} inputRef={searchInputRef} />
+        <button
+          type="button"
+          className="kanban-board-configure"
+          aria-label={t("kanban.boardConfigure")}
+          title={t("kanban.boardConfigure")}
+          onClick={() => setConfigOpen(true)}
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 6,
+            height: 28,
+            padding: "0 10px",
+            fontSize: 11.5,
+            color: "var(--text-muted)",
+            background: "none",
+            border: "1px solid var(--border)",
+            borderRadius: 7,
+            cursor: "pointer",
+            flexShrink: 0,
+            transition: "color 0.12s, background 0.12s",
+          }}
+          onMouseEnter={(e) => { e.currentTarget.style.background = "var(--bg-hover)"; e.currentTarget.style.color = "var(--text)"; }}
+          onMouseLeave={(e) => { e.currentTarget.style.background = "none"; e.currentTarget.style.color = "var(--text-muted)"; }}
+        >
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.09a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+          {!mobile && t("kanban.boardConfigure")}
+        </button>
       </header>
       {notice}
       {filtering && search.matched === 0 && (
@@ -1581,6 +2127,7 @@ export function KanbanBoardView(props: KanbanBoardProps & { board: KanbanBoardDa
           onClose={() => setLinkFor(null)}
         />
       )}
+      {configOpen && <LaneConfig board={board} projectDir={projectDir} projectName={projectName} error={boardError} onClose={() => setConfigOpen(false)} />}
     </div>
   );
 }

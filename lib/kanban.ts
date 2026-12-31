@@ -506,7 +506,7 @@ export function kanbanSetCardPrefix(projectDir: string | null, prefix: string): 
  */
 export function kanbanSetNotice(
   projectDir: string | null,
-  patch: { template?: string; reminderTurns?: number },
+  patch: { template?: string; reminderTurns?: number | null },
 ): void {
   mutate(projectDir, { action: "set-notice", ...patch });
 }

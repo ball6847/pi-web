@@ -256,7 +256,7 @@ export type KanbanAction =
   | { action: "reorder-lane"; laneId: string; toIndex: number }
   | { action: "delete-lane"; laneId: string }
   | { action: "set-card-prefix"; prefix: string }
-  | { action: "set-notice"; template?: string; reminderTurns?: number };
+  | { action: "set-notice"; template?: string; reminderTurns?: number | null };
 
 /**
  * A write about a card's comments. It is deliberately NOT a `KanbanAction`: a

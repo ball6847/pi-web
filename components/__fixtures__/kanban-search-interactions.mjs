@@ -13,3 +13,4 @@ export function useKanbanLaneDrag(options) {
   return { view: { draggingLaneId: null, dropIndex: null, ghostRef: { current: null } }, beginDrag(_event, laneId) { laneBegins.push(laneId); } };
 }
 export function placeSidebarMenu() { return { left: 0, top: 0 }; }
+export function createPortal(node) { return node; }

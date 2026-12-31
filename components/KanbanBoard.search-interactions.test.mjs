@@ -28,10 +28,12 @@ function nodes(node) {
 }
 const component = (hook, name) => nodes(hook.result).find(node => node.type?.name === name);
 
-test("configuration, drag, reorder and delete controls are gone while Move to lane stays", () => {
+test("the Configure button is restored while drag, in-lane reorder and card delete stay hidden", () => {
   setMobile(false);
   const hook = renderHook(KanbanBoardView, props);
-  assert.equal(nodes(hook.result).some(node => node.props?.className === "kanban-board-configure"), false);
+  const configure = nodes(hook.result).find(node => node.props?.className === "kanban-board-configure");
+  assert.ok(configure, "the Configure lanes button is back");
+  assert.equal(configure.props["aria-label"], "kanban.boardConfigure");
   const lane = component(hook, "LaneColumn");
   assert.equal(lane.props.onLaneHeaderPointerDown, undefined);
   assert.equal(lane.props.dropTarget, undefined);

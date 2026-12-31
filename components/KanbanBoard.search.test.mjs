@@ -21,7 +21,7 @@ test("board projects matches/counts with all lanes and safe highlighted late des
   const html = render(KanbanBoardView, props);
   assert.match(html, /data-kanban-search/);
   assert.match(html, /aria-label="Filter cards"/);
-  assert.doesNotMatch(html, /aria-label="Configure lanes"/);
+  assert.match(html, /aria-label="Configure lanes"/);
   assert.match(html, /data-kanban-board-summary[^>]*>2 of 3 cards/);
   assert.deepEqual([...html.matchAll(/data-kanban-lane="([^"]+)"/g)].map(m => m[1]), ["a", "b", "empty"]);
   assert.deepEqual([...html.matchAll(/data-kanban-card="([^"]+)"/g)].map(m => m[1]), ["1", "2"]);
@@ -58,7 +58,7 @@ test("loading retains the search/header frame without inviting typing into an ab
   const html = render(KanbanBoard, { ...props, board: null });
   assert.match(html, /class="kanban-board-header"/);
   assert.match(html, /data-kanban-search[^>]*disabled=""/);
-  assert.doesNotMatch(html, /aria-label="Configure lanes"/);
+  assert.match(html, /class="kanban-board-configure"[^>]*disabled=""[^>]*aria-label="Configure lanes"/);
 });
 
 test("HTML-looking title and description remain escaped text, never live elements", () => {

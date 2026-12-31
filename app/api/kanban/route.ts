@@ -103,10 +103,11 @@ function optional(body: Record<string, unknown>, key: string, max: number): stri
   return value;
 }
 
-/** The reminder's turn count: a whole number of turns, 0 (off) up to the cap. */
-function optionalTurns(body: Record<string, unknown>, key: string, max: number): number | undefined {
+/** The reminder's turn count: a whole number of turns, 0 (off) up to the cap, or null to clear. */
+function optionalTurns(body: Record<string, unknown>, key: string, max: number): number | null | undefined {
   const value = body[key];
-  if (value === undefined || value === null) return undefined;
+  if (value === undefined) return undefined;
+  if (value === null) return null;
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > max) {
     throw new Invalid(`${key} must be a whole number of turns from 0 to ${max}`);
   }

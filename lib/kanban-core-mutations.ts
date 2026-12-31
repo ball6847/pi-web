@@ -2,10 +2,13 @@ import { missingKanbanCoreConfigFailure, readKanbanCoreConfig, type KanbanCoreCo
 import { resolveKanbanCoreDeviceId } from "./kanban-core-device";
 import {
   createKanbanCoreClient,
+  type KanbanCoreBoardSettingsRequest,
   type KanbanCoreCreateCardRequest,
+  type KanbanCoreCreateLaneRequest,
   type KanbanCoreFailure,
   type KanbanCoreLinkCardRequest,
   type KanbanCoreUpdateCardRequest,
+  type KanbanCoreUpdateLaneRequest,
 } from "./kanban-core-client";
 import { createKanbanCoreProjectResolver, type KanbanCoreProjectResolver } from "./kanban-core-project";
 import { readKanbanCoreBoard } from "./kanban-core-board";
@@ -17,19 +20,12 @@ type KanbanCoreClient = ReturnType<typeof createKanbanCoreClient>;
 type BoardFailureCode = KanbanFailureCode | "invalid-request";
 
 const ADVANCE_REFUSED_ERROR = "The board's rules refuse \"advance-card\" here";
+const MOVE_LANE_REFUSED_ERROR = "The board's rules refuse \"move-lane\" here";
 const CREATE_FOR_SESSION_REFUSED_ERROR = "The board's rules refuse \"create-card-for-session\" here";
 const ATTACH_REFUSED_ERROR = "That card cannot be attached to this session. Pick a card this session may own, in a work lane.";
 
 const UNSUPPORTED_ACTIONS: ReadonlySet<KanbanRequest["action"]> = new Set<KanbanRequest["action"]>([
   "delete-card",
-  "add-lane",
-  "rename-lane",
-  "edit-lane",
-  "move-lane",
-  "reorder-lane",
-  "delete-lane",
-  "set-card-prefix",
-  "set-notice",
   "delete-comment",
 ]);
 
@@ -252,6 +248,59 @@ async function applyCoreMutation(
         body: action.body,
         deviceId: device.deviceId,
       });
+      return result.ok ? { ok: true } : failureFromCore(result, runtime.apiKey);
+    }
+    case "add-lane": {
+      const body: KanbanCoreCreateLaneRequest = { name: action.name };
+      if (action.description !== undefined) body.description = action.description;
+      const result = await runtime.client.createLane(boardId, body);
+      return result.ok ? { ok: true } : failureFromCore(result, runtime.apiKey);
+    }
+    case "rename-lane": {
+      const body: KanbanCoreUpdateLaneRequest = { name: action.name };
+      const result = await runtime.client.updateLane(boardId, action.laneId, body);
+      return result.ok ? { ok: true } : failureFromCore(result, runtime.apiKey);
+    }
+    case "edit-lane": {
+      const body: KanbanCoreUpdateLaneRequest = {
+        ...(action.description === undefined ? {} : { description: action.description }),
+        ...(action.instructions === undefined ? {} : { instructions: action.instructions }),
+      };
+      const result = await runtime.client.updateLane(boardId, action.laneId, body);
+      return result.ok ? { ok: true } : failureFromCore(result, runtime.apiKey);
+    }
+    case "move-lane": {
+      const overview = await runtime.client.getBoard(boardId);
+      if (!overview.ok) return failureFromCore(overview, runtime.apiKey);
+      const lanes = overview.data.lanes;
+      const index = lanes.findIndex((lane) => lane.id === action.laneId);
+      const lane = index >= 0 ? lanes[index] : undefined;
+      const target = index + action.direction;
+      const other = target >= 0 ? lanes[target] : undefined;
+      if (index < 0 || !lane || lane.fixed || !other || other.fixed) {
+        return { ok: false, code: "refused", error: MOVE_LANE_REFUSED_ERROR };
+      }
+      const result = await runtime.client.reorderLane(boardId, action.laneId, target);
+      return result.ok ? { ok: true } : failureFromCore(result, runtime.apiKey);
+    }
+    case "reorder-lane": {
+      const result = await runtime.client.reorderLane(boardId, action.laneId, action.toIndex);
+      return result.ok ? { ok: true } : failureFromCore(result, runtime.apiKey);
+    }
+    case "delete-lane": {
+      const result = await runtime.client.deleteLane(boardId, action.laneId);
+      return result.ok ? { ok: true } : failureFromCore(result, runtime.apiKey);
+    }
+    case "set-card-prefix": {
+      const result = await runtime.client.updateBoardSettings(boardId, { cardPrefix: action.prefix });
+      return result.ok ? { ok: true } : failureFromCore(result, runtime.apiKey);
+    }
+    case "set-notice": {
+      const body: KanbanCoreBoardSettingsRequest = {
+        ...(action.template === undefined ? {} : { noticeTemplate: action.template }),
+        ...(action.reminderTurns === undefined ? {} : { noticeReminderTurns: action.reminderTurns }),
+      };
+      const result = await runtime.client.updateBoardSettings(boardId, body);
       return result.ok ? { ok: true } : failureFromCore(result, runtime.apiKey);
     }
     default:

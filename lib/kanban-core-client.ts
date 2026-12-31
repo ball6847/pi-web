@@ -41,6 +41,7 @@ export interface KanbanCoreLaneOverview {
   id: string;
   name: string;
   description: string;
+  instructions: string;
   cardCount: number;
   fixed?: boolean;
 }
@@ -85,6 +86,8 @@ export interface KanbanCoreBoardOverview {
   action: "read";
   boardId: string;
   cardPrefix: string;
+  noticeTemplate: string | null;
+  noticeReminderTurns: number | null;
   lanes: KanbanCoreLaneOverview[];
   totalCards: number;
   currentCard: KanbanCoreCard | null;
@@ -152,6 +155,23 @@ export interface KanbanCoreBoardCreated {
   totalCards: number;
 }
 
+export interface KanbanCoreLaneMutation {
+  ok: true;
+  boardId: string;
+  lane?: KanbanCoreLane;
+  lanes: KanbanCoreLaneOverview[];
+  revision: number;
+}
+
+export interface KanbanCoreBoardSettingsResult {
+  ok: true;
+  boardId: string;
+  cardPrefix: string;
+  noticeTemplate: string | null;
+  noticeReminderTurns: number | null;
+  revision: number;
+}
+
 export interface KanbanCoreBoardListItem {
   boardId: string;
   cardPrefix: string;
@@ -186,6 +206,26 @@ export interface KanbanCoreSearchParams {
 export interface KanbanCoreCreateBoardRequest {
   remoteUrl: string;
   cardPrefix?: string;
+}
+
+export interface KanbanCoreCreateLaneRequest {
+  name: string;
+  description?: string;
+  instructions?: string;
+  position?: number;
+}
+
+export interface KanbanCoreUpdateLaneRequest {
+  name?: string;
+  description?: string;
+  instructions?: string;
+  position?: number;
+}
+
+export interface KanbanCoreBoardSettingsRequest {
+  cardPrefix?: string;
+  noticeTemplate?: string;
+  noticeReminderTurns?: number | null;
 }
 
 export interface KanbanCoreCreateCardRequest {
@@ -226,7 +266,7 @@ export interface KanbanCoreUnlinkCardRequest {
   sessionTitle?: string;
 }
 
-type HttpMethod = "GET" | "POST" | "PATCH";
+type HttpMethod = "GET" | "POST" | "PATCH" | "DELETE";
 
 interface RequestSpec {
   method: HttpMethod;
@@ -375,6 +415,72 @@ export function createKanbanCoreClient(config: KanbanCoreConfig, fetchImpl: type
 
     getBoard(boardId: string, identity?: KanbanCoreReadIdentity): Promise<KanbanCoreResult<KanbanCoreBoardOverview>> {
       return request({ method: "GET", path: `/boards/${encoded(boardId)}`, identity });
+    },
+
+    updateBoardSettings(
+      boardId: string,
+      body: KanbanCoreBoardSettingsRequest,
+      options?: KanbanCoreRequestOptions,
+    ): Promise<KanbanCoreResult<KanbanCoreBoardSettingsResult>> {
+      return request({
+        method: "PATCH",
+        path: `/boards/${encoded(boardId)}`,
+        body,
+        ifMatch: options?.ifMatch,
+      });
+    },
+
+    createLane(
+      boardId: string,
+      body: KanbanCoreCreateLaneRequest,
+      options?: KanbanCoreRequestOptions,
+    ): Promise<KanbanCoreResult<KanbanCoreLaneMutation>> {
+      return request({
+        method: "POST",
+        path: `/boards/${encoded(boardId)}/lanes`,
+        body,
+        ifMatch: options?.ifMatch,
+      });
+    },
+
+    updateLane(
+      boardId: string,
+      laneId: string,
+      body: KanbanCoreUpdateLaneRequest,
+      options?: KanbanCoreRequestOptions,
+    ): Promise<KanbanCoreResult<KanbanCoreLaneMutation>> {
+      return request({
+        method: "PATCH",
+        path: `/boards/${encoded(boardId)}/lanes/${encoded(laneId)}`,
+        body,
+        ifMatch: options?.ifMatch,
+      });
+    },
+
+    deleteLane(
+      boardId: string,
+      laneId: string,
+      options?: KanbanCoreRequestOptions,
+    ): Promise<KanbanCoreResult<KanbanCoreLaneMutation>> {
+      return request({
+        method: "DELETE",
+        path: `/boards/${encoded(boardId)}/lanes/${encoded(laneId)}`,
+        ifMatch: options?.ifMatch,
+      });
+    },
+
+    reorderLane(
+      boardId: string,
+      laneId: string,
+      toIndex: number,
+      options?: KanbanCoreRequestOptions,
+    ): Promise<KanbanCoreResult<KanbanCoreLaneMutation>> {
+      return request({
+        method: "PATCH",
+        path: `/boards/${encoded(boardId)}/lanes/${encoded(laneId)}/position`,
+        body: { toIndex },
+        ifMatch: options?.ifMatch,
+      });
     },
 
     searchCards(
