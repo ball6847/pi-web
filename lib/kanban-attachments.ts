@@ -45,6 +45,35 @@ export function kanbanAttachmentProxyPath(boardId: string, attachmentId: string)
   return `/api/kanban/attachments/${encodeURIComponent(boardId)}/${encodeURIComponent(attachmentId)}`;
 }
 
+export function kanbanAttachmentCanonicalPath(boardId: string, attachmentId: string): string {
+  return `/boards/${encodeURIComponent(boardId)}/attachments/${encodeURIComponent(attachmentId)}`;
+}
+
+export interface KanbanDescriptionAttachment {
+  id: string;
+  url: string;
+  alt: string;
+}
+
+const MARKDOWN_IMAGE = /!\[((?:\\.|[^\]\\])*)\]\(\s*(?:<([^>]*)>|([^\s)]+))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/g;
+
+export function extractKanbanDescriptionAttachments(description: string): KanbanDescriptionAttachment[] {
+  if (!description) return [];
+  const seen = new Set<string>();
+  const attachments: KanbanDescriptionAttachment[] = [];
+  for (const match of description.matchAll(MARKDOWN_IMAGE)) {
+    const parts = parseKanbanAttachmentUrl(match[2] ?? match[3] ?? "");
+    if (!parts || seen.has(parts.attachmentId)) continue;
+    seen.add(parts.attachmentId);
+    attachments.push({
+      id: parts.attachmentId,
+      url: kanbanAttachmentCanonicalPath(parts.boardId, parts.attachmentId),
+      alt: match[1].trim(),
+    });
+  }
+  return attachments;
+}
+
 export function resolveKanbanAttachmentProxyUrl(value: string): string | undefined {
   const parts = parseKanbanAttachmentUrl(value);
   return parts ? kanbanAttachmentProxyPath(parts.boardId, parts.attachmentId) : undefined;
