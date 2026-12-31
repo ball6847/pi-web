@@ -120,6 +120,11 @@ const FIELD: React.CSSProperties = {
   outline: "none",
 };
 
+const EMPTY_NOTE: React.CSSProperties = { margin: "8px 0 0", fontSize: 11.5, lineHeight: 1.5, color: "var(--text-dim)" };
+const ERROR_NOTE: React.CSSProperties = { margin: "8px 0 0", fontSize: 11.5, lineHeight: 1.5, color: "var(--danger)" };
+const FEED_LIST: React.CSSProperties = { margin: "8px 0 0", padding: 0, position: "relative", display: "flex", flexDirection: "column", gap: 6 };
+const FEED_RAIL: React.CSSProperties = { position: "absolute", left: 7, top: 6, bottom: 6, width: 1, background: "var(--border)" };
+
 const SEGMENT_BASE: React.CSSProperties = {
   padding: "2px 8px",
   fontSize: 10.5,
@@ -420,10 +425,9 @@ function SessionChip({ label }: { label: string }) {
 /** Consecutive events from one actor inside this window share one time label. */
 const ACTIVITY_GROUP_MS = 10 * 60 * 1000;
 
-/** One line of the merged journal: an authored note, or a derived change. */
-type TimelineItem =
-  | { key: string; at: number; kind: "activity"; event: KanbanActivity }
-  | { key: string; at: number; kind: "comment"; comment: KanbanComment };
+type DetailTab = "comments" | "activity";
+
+const DETAIL_TABS: DetailTab[] = ["comments", "activity"];
 
 const activityActor = (event: KanbanActivity): string => event.actorSessionId ?? "user";
 
@@ -432,18 +436,16 @@ const activityActor = (event: KanbanActivity): string => event.actorSessionId ??
  * the last row of the run carries it, so a drag-then-edit does not read as three
  * separate "now"s. Render-only — storage keeps one row per event.
  */
-function shouldShowActivityTime(timeline: TimelineItem[], index: number): boolean {
-  const item = timeline[index];
-  if (item.kind !== "activity") return true;
-  const next = timeline[index + 1];
-  if (!next || next.kind !== "activity") return true;
-  return !(activityActor(next.event) === activityActor(item.event) && next.at - item.at < ACTIVITY_GROUP_MS);
+function shouldShowActivityTime(events: KanbanActivity[], index: number): boolean {
+  const event = events[index];
+  const next = events[index + 1];
+  if (!next) return true;
+  return !(activityActor(next) === activityActor(event) && next.createdAt - event.createdAt < ACTIVITY_GROUP_MS);
 }
 
 export function KanbanCardDetail(props: KanbanCardDetailProps) {
   const {
     projectDir,
-    projectName,
     cardId,
     draftLaneId,
     sessions,
@@ -471,6 +473,8 @@ export function KanbanCardDetail(props: KanbanCardDetailProps) {
   const [draftLane, setDraftLane] = useState<string | null>(draftLaneId);
   const [draftSession, setDraftSession] = useState<string | null>(null);
   const [commentText, setCommentText] = useState("");
+  const [activeTab, setActiveTab] = useState<DetailTab>("comments");
+  const tabRefs = useRef<Record<DetailTab, HTMLButtonElement | null>>({ comments: null, activity: null });
   // The lane and session pickers are themed popups (CardMenu), not native
   // <select>s: a native option list is painted by the browser outside the
   // control's box, so it keeps the platform's light surface under a dark
@@ -512,28 +516,18 @@ export function KanbanCardDetail(props: KanbanCardDetailProps) {
     if (cardTitle) onTitleChange(cardTitle);
   }, [cardTitle, onTitleChange]);
 
-  // The card's thread: its own read, refetched when the board revision moves —
-  // so a note the agent writes appears without a reload.
+  // The card's thread and its derived history are separate reads, shown in
+  // separate tabs; each keeps its own paging and empty/error state.
   const comments = useKanbanCardComments(projectDir, cardId);
-  // The card's history, derived by the server from every board write: read the
-  // same way, newest page only, and rendered in the same list as the notes.
   const activity = useKanbanCardActivity(projectDir, cardId);
-  // One story, one scroll: comments are the authored entries, activity the
-  // motions between them. Stable sort on the timestamps the server stamped.
-  const timeline = useMemo<TimelineItem[]>(() => {
-    const items: TimelineItem[] = [
-      ...activity.activity.map((event) => ({ key: `a:${event.id}`, at: event.createdAt, kind: "activity" as const, event })),
-      ...comments.comments.map((comment) => ({ key: `c:${comment.id}`, at: comment.createdAt, kind: "comment" as const, comment })),
-    ];
-    return items.sort((left, right) => left.at - right.at);
-  }, [activity.activity, comments.comments]);
-  const journalCount = comments.total + activity.total;
-  const hasOlder = comments.hasMore || activity.hasMore;
-  const loadingOlder = comments.loadingOlder || activity.loadingOlder;
-  const loadOlder = () => {
-    if (comments.hasMore) comments.loadOlder();
-    if (activity.hasMore) activity.loadOlder();
-  };
+  const commentRows = useMemo(
+    () => [...comments.comments].sort((left, right) => left.createdAt - right.createdAt),
+    [comments.comments],
+  );
+  const activityRows = useMemo(
+    () => [...activity.activity].sort((left, right) => left.createdAt - right.createdAt),
+    [activity.activity],
+  );
 
   const sessionOptions = useMemo(
     () => kanbanSessionOptions(sessions, runningSessionIds, card),
@@ -592,6 +586,18 @@ export function KanbanCardDetail(props: KanbanCardDetailProps) {
     if (!card || !commentText.trim()) return;
     kanbanAddCardComment(projectDir, card.id, commentText);
     setCommentText("");
+  };
+
+  const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, current: DetailTab) => {
+    let next: DetailTab | null = null;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") next = current === "comments" ? "activity" : "comments";
+    else if (event.key === "ArrowLeft" || event.key === "ArrowUp") next = current === "activity" ? "comments" : "activity";
+    else if (event.key === "Home") next = "comments";
+    else if (event.key === "End") next = "activity";
+    if (!next) return;
+    event.preventDefault();
+    setActiveTab(next);
+    tabRefs.current[next]?.focus();
   };
 
   // The lane picker: every lane, the ones the rules refuse disabled with the
@@ -661,6 +667,7 @@ export function KanbanCardDetail(props: KanbanCardDetailProps) {
   };
 
   const canCreate = title.trim().length > 0;
+  const tabIdPrefix = `kanban-detail-${cardId ?? "draft"}`;
 
   return (
     <div
@@ -962,125 +969,229 @@ export function KanbanCardDetail(props: KanbanCardDetailProps) {
           )}
         </div>
 
-        {/* Journal: the card's motions and the notes left across handoffs, one list. */}
+        {/* Comments and activity: two feeds, one composer below both. */}
         <div style={{ marginTop: 16, borderTop: "1px solid var(--border)", paddingTop: 12 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <span style={SECTION_LABEL}>{t("kanban.detailActivity")}</span>
-            {journalCount > 0 && (
-              <span style={{ fontSize: 10, color: "var(--text-dim)", fontVariantNumeric: "tabular-nums" }}>{journalCount}</span>
-            )}
+          <div
+            role="tablist"
+            aria-label={t("kanban.detailTabsLabel")}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 2,
+              padding: 3,
+              background: "var(--bg-panel)",
+              border: "1px solid var(--border)",
+              borderRadius: 10,
+            }}
+          >
+            {DETAIL_TABS.map((tab) => {
+              const active = activeTab === tab;
+              const label = tab === "comments" ? t("kanban.detailComments") : t("kanban.detailActivity");
+              const count = tab === "comments" ? comments.total : activity.total;
+              return (
+                <button
+                  key={tab}
+                  ref={(node) => {
+                    tabRefs.current[tab] = node;
+                  }}
+                  type="button"
+                  role="tab"
+                  id={`${tabIdPrefix}-tab-${tab}`}
+                  aria-selected={active}
+                  aria-controls={`${tabIdPrefix}-panel-${tab}`}
+                  tabIndex={active ? 0 : -1}
+                  data-kanban-detail-tab={tab}
+                  className="kanban-detail-tab"
+                  onClick={() => setActiveTab(tab)}
+                  onKeyDown={(event) => handleTabKeyDown(event, tab)}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 6,
+                    padding: "5px 12px",
+                    border: "none",
+                    borderRadius: 8,
+                    background: active ? "var(--bg-selected)" : "transparent",
+                    color: active ? "var(--accent)" : "var(--text-muted)",
+                    boxShadow: active ? "0 1px 3px rgba(0, 0, 0, 0.12)" : "none",
+                    fontSize: 12,
+                    fontWeight: active ? 600 : 500,
+                    lineHeight: 1.3,
+                    cursor: "pointer",
+                  }}
+                >
+                  {label}
+                  <span
+                    data-kanban-tab-count={tab}
+                    style={{
+                      padding: "1px 6px",
+                      borderRadius: 999,
+                      background: active ? "color-mix(in srgb, var(--accent) 14%, transparent)" : "var(--bg)",
+                      color: active ? "var(--accent)" : "var(--text-dim)",
+                      fontSize: 10.5,
+                      fontVariantNumeric: "tabular-nums",
+                    }}
+                  >
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
           </div>
-          {draft ? (
-            <p style={{ margin: "8px 0 0", fontSize: 11.5, lineHeight: 1.5, color: "var(--text-dim)" }}>{t("kanban.detailCommentsDraft")}</p>
-          ) : (
-            <>
-              {(comments.status === "error" || activity.status === "error") && (
-                <p style={{ margin: "8px 0 0", fontSize: 11.5, lineHeight: 1.5, color: "#e5484d" }}>
-                  {comments.error ?? activity.error ?? t("kanban.activityUnavailable")}
-                </p>
+
+          {activeTab === "comments" ? (
+            <div
+              role="tabpanel"
+              id={`${tabIdPrefix}-panel-comments`}
+              aria-labelledby={`${tabIdPrefix}-tab-comments`}
+              data-kanban-detail-panel="comments"
+              style={{ marginTop: 10 }}
+            >
+              {draft ? (
+                <p style={EMPTY_NOTE}>{t("kanban.detailCommentsDraft")}</p>
+              ) : (
+                <>
+                  {comments.status === "error" && (
+                    <p style={ERROR_NOTE}>{comments.error ?? t("kanban.detailCommentsUnavailable")}</p>
+                  )}
+                  {commentRows.length === 0 ? (
+                    comments.status === "loading" || comments.status === "error" ? null : (
+                      <p style={EMPTY_NOTE}>{t("kanban.detailCommentsEmpty")}</p>
+                    )
+                  ) : (
+                    <ul data-kanban-comments={cardId ?? undefined} style={FEED_LIST}>
+                      <span aria-hidden="true" style={FEED_RAIL} />
+                      {comments.hasMore && (
+                        <li style={{ listStyle: "none", paddingLeft: 24 }}>
+                          <button
+                            type="button"
+                            data-kanban-load-older
+                            onClick={() => comments.loadOlder()}
+                            disabled={comments.loadingOlder}
+                            style={{ ...SEGMENT_BASE, padding: "1px 0", fontSize: 10.5, color: "var(--text-dim)" }}
+                          >
+                            {comments.loadingOlder ? t("kanban.activityLoadingOlder") : t("kanban.activityLoadOlder")}
+                          </button>
+                        </li>
+                      )}
+                      {commentRows.map((comment) => (
+                        <CommentEntry
+                          key={comment.id}
+                          comment={comment}
+                          sessions={sessions}
+                          onOpenSession={onOpenSession}
+                          onDelete={(commentId) => card && kanbanDeleteCardComment(projectDir, card.id, commentId)}
+                        />
+                      ))}
+                    </ul>
+                  )}
+                </>
               )}
-              {timeline.length === 0 ? (
-                comments.status === "loading" || activity.status === "loading" ? null : (
-                  <p style={{ margin: "8px 0 0", fontSize: 11.5, lineHeight: 1.5, color: "var(--text-dim)" }}>{t("kanban.activityEmpty")}</p>
+            </div>
+          ) : (
+            <div
+              role="tabpanel"
+              id={`${tabIdPrefix}-panel-activity`}
+              aria-labelledby={`${tabIdPrefix}-tab-activity`}
+              data-kanban-detail-panel="activity"
+              style={{ marginTop: 10 }}
+            >
+              {activity.status === "error" && (
+                <p style={ERROR_NOTE}>{activity.error ?? t("kanban.activityUnavailable")}</p>
+              )}
+              {activityRows.length === 0 ? (
+                activity.status === "loading" || activity.status === "error" ? null : (
+                  <p style={EMPTY_NOTE}>{t("kanban.activityEmpty")}</p>
                 )
               ) : (
-                <ul
-                  data-kanban-activity={cardId ?? undefined}
-                  style={{ margin: "8px 0 0", padding: 0, position: "relative", display: "flex", flexDirection: "column", gap: 6 }}
-                >
-                  {/* The rail the derived rows hang their glyphs on. */}
-                  <span
-                    aria-hidden="true"
-                    style={{ position: "absolute", left: 7, top: 6, bottom: 6, width: 1, background: "var(--border)" }}
-                  />
-                  {hasOlder && (
+                <ul data-kanban-activity={cardId ?? undefined} style={FEED_LIST}>
+                  <span aria-hidden="true" style={FEED_RAIL} />
+                  {activity.hasMore && (
                     <li style={{ listStyle: "none", paddingLeft: 24 }}>
                       <button
                         type="button"
                         data-kanban-load-older
-                        onClick={loadOlder}
-                        disabled={loadingOlder}
+                        onClick={() => activity.loadOlder()}
+                        disabled={activity.loadingOlder}
                         style={{ ...SEGMENT_BASE, padding: "1px 0", fontSize: 10.5, color: "var(--text-dim)" }}
                       >
-                        {loadingOlder ? t("kanban.activityLoadingOlder") : t("kanban.activityLoadOlder")}
+                        {activity.loadingOlder ? t("kanban.activityLoadingOlder") : t("kanban.activityLoadOlder")}
                       </button>
                     </li>
                   )}
-                  {timeline.map((item, index) =>
-                    item.kind === "comment" ? (
-                      <CommentEntry
-                        key={item.key}
-                        comment={item.comment}
-                        sessions={sessions}
-                        onOpenSession={onOpenSession}
-                        onDelete={(commentId) => card && kanbanDeleteCardComment(projectDir, card.id, commentId)}
-                      />
-                    ) : (
-                      <ActivityRow
-                        key={item.key}
-                        event={item.event}
-                        showTime={shouldShowActivityTime(timeline, index)}
-                      />
-                    ),
-                  )}
+                  {activityRows.map((event, index) => (
+                    <ActivityRow
+                      key={event.id}
+                      event={event}
+                      showTime={shouldShowActivityTime(activityRows, index)}
+                    />
+                  ))}
                 </ul>
               )}
-              <div style={{ marginTop: 8, ...FIELD, padding: 0, overflow: "hidden" }}>
-                <textarea
-                  value={commentText}
-                  onChange={(event) => setCommentText(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
-                    event.preventDefault();
-                    addNote();
-                  }}
-                  placeholder={t("kanban.detailCommentPlaceholder")}
-                  aria-label={t("kanban.detailCommentPlaceholder")}
-                  rows={2}
-                  style={{
-                    display: "block",
-                    width: "100%",
-                    boxSizing: "border-box",
-                    resize: "vertical",
-                    minHeight: 46,
-                    padding: "8px 10px",
-                    background: "transparent",
-                    border: "none",
-                    outline: "none",
-                    color: "var(--text)",
-                    fontSize: 12,
-                    lineHeight: 1.5,
-                    fontFamily: "inherit",
-                  }}
-                />
-                <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "5px 8px 5px 10px", borderTop: "1px solid var(--border)", background: "var(--bg-panel)" }}>
-                  <span style={{ fontSize: 10.5, color: "var(--text-dim)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {projectName}
-                  </span>
-                  <span style={{ flex: 1 }} />
-                  <button
-                    type="button"
-                    disabled={!commentText.trim()}
-                    onClick={addNote}
-                    style={{
-                      padding: "4px 12px",
-                      fontSize: 11.5,
-                      fontWeight: 600,
-                      borderRadius: 6,
-                      border: "none",
-                      cursor: commentText.trim() ? "pointer" : "default",
-                      background: commentText.trim() ? "var(--accent)" : "var(--bg-hover)",
-                      color: commentText.trim() ? "var(--accent-contrast)" : "var(--text-dim)",
-                    }}
-                  >
-                    {t("kanban.detailCommentAdd")}
-                  </button>
-                </div>
-              </div>
-            </>
+            </div>
           )}
         </div>
       </div>
+      {!draft && card && (
+        <div style={{ flexShrink: 0, borderTop: "1px solid var(--border)", background: "var(--bg-panel)", padding: "10px 16px 12px" }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
+            <textarea
+              value={commentText}
+              onChange={(event) => setCommentText(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
+                event.preventDefault();
+                addNote();
+              }}
+              placeholder={t("kanban.detailCommentPlaceholder")}
+              aria-label={t("kanban.detailCommentPlaceholder")}
+              rows={2}
+              className="kanban-detail-comment-input"
+              style={{
+                display: "block",
+                width: "100%",
+                boxSizing: "border-box",
+                resize: "vertical",
+                minHeight: 44,
+                padding: "9px 12px",
+                background: "var(--bg)",
+                border: "1px solid var(--border)",
+                borderRadius: 12,
+                outline: "none",
+                color: "var(--text)",
+                fontSize: 12.5,
+                lineHeight: 1.5,
+                fontFamily: "inherit",
+              }}
+            />
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <span style={{ fontSize: 10.5, color: "var(--text-dim)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {t("kanban.detailCommentHint")}
+              </span>
+              <span style={{ flex: 1 }} />
+              <button
+                type="button"
+                data-kanban-comment-submit
+                className="kanban-detail-comment-post"
+                disabled={!commentText.trim()}
+                onClick={addNote}
+                style={{
+                  padding: "5px 14px",
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  borderRadius: 8,
+                  border: "none",
+                  cursor: commentText.trim() ? "pointer" : "default",
+                  background: commentText.trim() ? "var(--accent)" : "var(--bg-hover)",
+                  color: commentText.trim() ? "var(--accent-contrast)" : "var(--text-dim)",
+                }}
+              >
+                {t("kanban.detailCommentAdd")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {/* Themed pickers over the plain <select>s these replace: a native option
           list is painted outside the control's box and keeps the platform's
           light surface under a dark theme's ink. */}

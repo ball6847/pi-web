@@ -3903,3 +3903,15 @@ span.token.table {
     display: none !important;
   }
 }
+
+/* Card detail Comments / Activity tabs and comment composer focus states. */
+.kanban-detail-tab:focus-visible,
+.kanban-detail-comment-post:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.kanban-detail-comment-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+}

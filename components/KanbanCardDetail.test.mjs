@@ -157,6 +157,38 @@ function updatedLabel(view) {
 function menu(view) {
   return all(view.result, (node) => node.type === "CardMenu")[0] ?? null;
 }
+function childValue(node) {
+  const children = node?.props?.children;
+  return Array.isArray(children) ? children[0] : children;
+}
+function detailTab(view, id) {
+  return all(view.result, (node) => node.props?.["data-kanban-detail-tab"] === id)[0] ?? null;
+}
+function tabCount(view, id) {
+  const node = all(view.result, (entry) => entry.props?.["data-kanban-tab-count"] === id)[0];
+  return node ? childValue(node) : null;
+}
+function detailPanel(view, id) {
+  return all(view.result, (node) => node.props?.["data-kanban-detail-panel"] === id);
+}
+function commentEntries(view) {
+  return all(view.result, (node) => node.type?.name === "CommentEntry");
+}
+function activityRows(view) {
+  return all(view.result, (node) => node.type?.name === "ActivityRow");
+}
+function loadOlderButtons(view) {
+  return all(view.result, (node) => node.type === "button" && node.props["data-kanban-load-older"] === true);
+}
+function commentInput(view) {
+  return all(view.result, (node) => node.type === "textarea" && node.props["aria-label"] === "kanban.detailCommentPlaceholder")[0] ?? null;
+}
+function postButton(view) {
+  return all(view.result, (node) => node.type === "button" && node.props["data-kanban-comment-submit"] === true)[0] ?? null;
+}
+function textNode(view, value) {
+  return all(view.result, (node) => childValue(node) === value);
+}
 
 function agentComment(overrides = {}) {
   return {
@@ -451,7 +483,103 @@ test("the detail tab deletes a browser comment through kanbanDeleteCardComment",
   assert.deepEqual(JSON.parse(JSON.stringify(ui.calls)), [["kanbanDeleteCardComment", "/project", "card-1", "c1"]]);
 });
 
-test("Load older paging appears for the comments and activity feeds and fetches both available pages", (t) => {
+test("Comments is the default tab: its count matches the total and activity rows stay hidden", (t) => {
+  const ui = setup({
+    activity: {
+      activity: [
+        { id: "a1", cardId: "card-1", kind: "created", from: null, to: "Todo", actorSessionId: null, actorSessionTitle: null, createdAt: 0 },
+      ],
+      total: 4,
+      status: "ready",
+      hasMore: false,
+      loadingOlder: false,
+      loadOlder: noop,
+    },
+    commentsView: {
+      status: "ready",
+      comments: [
+        { id: "c1", cardId: "card-1", author: "user", sessionId: null, sessionTitle: null, body: "Note", createdAt: 1 },
+      ],
+      total: 3,
+      hasMore: false,
+      loadingOlder: false,
+      loadOlder: noop,
+    },
+  });
+  t.after(() => ui.cleanup());
+  const view = ui.render(boardOf([card("lane-todo")]));
+
+  const tablist = all(view.result, (node) => node.props?.role === "tablist")[0];
+  assert.equal(tablist.props["aria-label"], "kanban.detailTabsLabel");
+  assert.equal(detailTab(view, "comments").props["aria-selected"], true);
+  assert.equal(detailTab(view, "activity").props["aria-selected"], false);
+  assert.equal(tabCount(view, "comments"), 3, "the Comments tab shows the whole thread total");
+  assert.equal(tabCount(view, "activity"), 4, "the Activity tab shows the whole history total");
+  assert.equal(detailPanel(view, "comments").length, 1);
+  assert.equal(detailPanel(view, "activity").length, 0, "the Activity panel is not mounted while Comments is active");
+  assert.equal(commentEntries(view).length, 1);
+  assert.equal(activityRows(view).length, 0, "activity rows never leak into the Comments tab");
+});
+
+test("selecting Activity shows only activity rows and hides comment entries", (t) => {
+  const ui = setup({
+    activity: {
+      activity: [
+        { id: "a1", cardId: "card-1", kind: "created", from: null, to: "Todo", actorSessionId: null, actorSessionTitle: null, createdAt: 0 },
+      ],
+      total: 4,
+      status: "ready",
+      hasMore: false,
+      loadingOlder: false,
+      loadOlder: noop,
+    },
+    commentsView: {
+      status: "ready",
+      comments: [
+        { id: "c1", cardId: "card-1", author: "user", sessionId: null, sessionTitle: null, body: "Note", createdAt: 1 },
+      ],
+      total: 3,
+      hasMore: false,
+      loadingOlder: false,
+      loadOlder: noop,
+    },
+  });
+  t.after(() => ui.cleanup());
+  const view = ui.render(boardOf([card("lane-todo")]));
+
+  detailTab(view, "activity").props.onClick();
+  view.flush();
+
+  assert.equal(detailTab(view, "activity").props["aria-selected"], true);
+  assert.equal(detailTab(view, "comments").props["aria-selected"], false);
+  assert.equal(detailPanel(view, "activity").length, 1);
+  assert.equal(detailPanel(view, "comments").length, 0, "comments unmount on the Activity tab");
+  assert.equal(activityRows(view).length, 1);
+  assert.equal(activityRows(view)[0].props.event.kind, "created");
+  assert.equal(commentEntries(view).length, 0, "comment entries never leak into the Activity tab");
+});
+
+test("the tabs are keyboard accessible with arrow keys", (t) => {
+  const ui = setup();
+  t.after(() => ui.cleanup());
+  const view = ui.render(boardOf([card("lane-todo")]));
+
+  let prevented = false;
+  detailTab(view, "comments").props.onKeyDown({ key: "ArrowRight", preventDefault: () => { prevented = true; } });
+  view.flush();
+  assert.equal(prevented, true);
+  assert.equal(detailTab(view, "activity").props["aria-selected"], true);
+  assert.equal(detailTab(view, "activity").props.tabIndex, 0);
+  assert.equal(detailTab(view, "comments").props.tabIndex, -1);
+
+  let preventedBack = false;
+  detailTab(view, "activity").props.onKeyDown({ key: "ArrowLeft", preventDefault: () => { preventedBack = true; } });
+  view.flush();
+  assert.equal(preventedBack, true);
+  assert.equal(detailTab(view, "comments").props["aria-selected"], true);
+});
+
+test("each tab's Load older calls only that feed's loader", (t) => {
   const ui = setup({
     activity: {
       activity: [
@@ -477,12 +605,95 @@ test("Load older paging appears for the comments and activity feeds and fetches 
   t.after(() => ui.cleanup());
   const view = ui.render(boardOf([card("lane-todo")]));
 
-  const controls = all(view.result, (node) => node.type === "button" && node.props["data-kanban-load-older"] === true);
+  let controls = loadOlderButtons(view);
   assert.equal(controls.length, 1);
   assert.equal(controls[0].props.disabled, false);
-  assert.deepEqual(controls[0].props.children, ["kanban.activityLoadOlder"]);
+  assert.equal(controls[0].props.children[0], "kanban.activityLoadOlder");
+  controls[0].props.onClick();
+  assert.deepEqual(ui.calls, [["loadOlderComments"]]);
+
+  detailTab(view, "activity").props.onClick();
+  view.flush();
+  controls = loadOlderButtons(view);
+  assert.equal(controls.length, 1);
   controls[0].props.onClick();
   assert.deepEqual(ui.calls, [["loadOlderComments"], ["loadOlderActivity"]]);
+});
+
+test("the composer stays visible on both tabs and its draft survives switching tabs", (t) => {
+  const ui = setup();
+  t.after(() => ui.cleanup());
+  const view = ui.render(boardOf([card("lane-todo")]));
+
+  assert.ok(commentInput(view), "the composer is part of an existing card");
+  assert.equal(commentInput(view).props.placeholder, "kanban.detailCommentPlaceholder");
+  assert.equal(commentInput(view).props["aria-label"], "kanban.detailCommentPlaceholder");
+  assert.equal(postButton(view).props.children[0], "kanban.detailCommentAdd");
+  assert.equal(postButton(view).props.disabled, true);
+  assert.equal(textNode(view, "kanban.detailCommentHint").length, 1, "the keyboard hint sits beside Post");
+
+  commentInput(view).props.onChange({ target: { value: "Pending note" } });
+  view.flush();
+  assert.equal(commentInput(view).props.value, "Pending note");
+  assert.equal(postButton(view).props.disabled, false);
+
+  detailTab(view, "activity").props.onClick();
+  view.flush();
+  assert.ok(commentInput(view), "the composer stays visible below the tabs on Activity");
+  assert.equal(commentInput(view).props.value, "Pending note", "draft text survives the tab switch");
+  assert.equal(postButton(view).props.disabled, false);
+
+  postButton(view).props.onClick();
+  view.flush();
+  assert.deepEqual(ui.calls, [["kanbanAddCardComment", "/project", "card-1", "Pending note"]]);
+  assert.equal(commentInput(view).props.value, "", "posting clears the draft");
+});
+
+test("the composer still posts with Ctrl+Enter", (t) => {
+  const ui = setup();
+  t.after(() => ui.cleanup());
+  const view = ui.render(boardOf([card("lane-todo")]));
+
+  commentInput(view).props.onChange({ target: { value: "Shortcut note" } });
+  view.flush();
+  let prevented = false;
+  commentInput(view).props.onKeyDown({ key: "Enter", ctrlKey: true, metaKey: false, preventDefault: () => { prevented = true; } });
+  view.flush();
+  assert.equal(prevented, true);
+  assert.deepEqual(ui.calls, [["kanbanAddCardComment", "/project", "card-1", "Shortcut note"]]);
+});
+
+test("each tab shows only its own empty, loading and error state", () => {
+  const loadingUi = setup({
+    commentsView: { status: "loading", comments: [], total: 0, hasMore: false, loadingOlder: false, loadOlder: noop },
+  });
+  const loadingView = loadingUi.render(boardOf([card("lane-todo")]));
+  assert.equal(textNode(loadingView, "kanban.detailCommentsEmpty").length, 0, "loading comments does not flash the empty state");
+  assert.equal(textNode(loadingView, "kanban.activityEmpty").length, 0, "the Comments tab does not render Activity's empty state");
+  loadingUi.cleanup();
+
+  const emptyUi = setup();
+  const emptyView = emptyUi.render(boardOf([card("lane-todo")]));
+  assert.equal(textNode(emptyView, "kanban.detailCommentsEmpty").length, 1);
+  assert.equal(textNode(emptyView, "kanban.activityEmpty").length, 0);
+  detailTab(emptyView, "activity").props.onClick();
+  emptyView.flush();
+  assert.equal(textNode(emptyView, "kanban.activityEmpty").length, 1);
+  assert.equal(textNode(emptyView, "kanban.detailCommentsEmpty").length, 0);
+  emptyUi.cleanup();
+
+  const errorUi = setup({
+    activity: { activity: [], total: 0, status: "error", error: "Activity failed", hasMore: false, loadingOlder: false, loadOlder: noop },
+    commentsView: { status: "error", comments: [], total: 0, error: "Comments failed", hasMore: false, loadingOlder: false, loadOlder: noop },
+  });
+  const errorView = errorUi.render(boardOf([card("lane-todo")]));
+  assert.equal(textNode(errorView, "Comments failed").length, 1);
+  assert.equal(textNode(errorView, "Activity failed").length, 0);
+  detailTab(errorView, "activity").props.onClick();
+  errorView.flush();
+  assert.equal(textNode(errorView, "Activity failed").length, 1);
+  assert.equal(textNode(errorView, "Comments failed").length, 0);
+  errorUi.cleanup();
 });
 
 test("Load older paging appears after a 20-comment first page when the thread has 25", (t) => {
