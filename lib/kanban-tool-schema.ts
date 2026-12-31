@@ -4,9 +4,10 @@ import { KANBAN_COMMENT_MAX, KANBAN_SEARCH_DEFAULT_LIMIT, KANBAN_SEARCH_MAX_LIMI
 
 /** Flat parameters keep provider schemas and the web's argument rows simple. */
 export const KanbanToolParameters = Type.Object({
-  action: StringEnum(["read", "search", "create", "update", "comment"] as const),
+  action: StringEnum(["read", "search", "create", "update", "comment", "read-attachment"] as const),
   cwd: Type.Optional(Type.String({ minLength: 1, description: "Another project's folder (its repository top level) for cross-project access. The target must be a project already open in pi-web: it has a session there or was added as a project. Omit for this session's project. Read with the target cwd before writing to it." })),
   cardId: Type.Optional(Type.String({ minLength: 1, description: "read: one card in full. comment: any card on this board. update: your card or an unlinked card; omit for your linked card." })),
+  attachmentId: Type.Optional(Type.String({ minLength: 1, description: "read-attachment only: the attachment id from a card read's attachments list; loads the image so you can see it." })),
   query: Type.Optional(Type.String({ description: "search: literal text, matched against title or description. Empty lists the first cards." })),
   laneId: Type.Optional(Type.String({ minLength: 1, description: "search: only this lane. create/update: the target lane (a work lane claims the card for this session)." })),
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: KANBAN_SEARCH_MAX_LIMIT, description: `search: most rows returned (default ${KANBAN_SEARCH_DEFAULT_LIMIT}).` })),
@@ -35,9 +36,19 @@ const LaneOverview = Type.Object({
   fixed: Type.Optional(Type.Boolean()), cardCount: Type.Number(),
 });
 const LaneCount = Type.Object({ id: Type.String(), name: Type.String(), cardCount: Type.Number() });
+const Attachment = Type.Object({
+  id: Type.String(), boardId: Type.String(), contentType: Type.String(),
+  size: Type.Number(), url: Type.String(),
+});
+const AttachmentRef = Type.Object({
+  id: Type.String(), url: Type.String(), source: StringEnum(["description", "comment"] as const),
+  alt: Type.Optional(Type.String()), contentType: Type.Optional(Type.String()),
+  size: Type.Optional(Type.Number()), commentId: Type.Optional(Type.String()),
+});
 const Comment = Type.Object({
   id: Type.String(), cardId: Type.String(), author: StringEnum(["user", "agent"] as const),
   sessionId: NullableString, sessionTitle: NullableString, body: Type.String(), createdAt: Type.Number(),
+  attachments: Type.Array(Attachment, { default: [] }),
 });
 /* One history line: what happened, when, and the values it moved between. */
 const ActivityLine = Type.Object({
@@ -61,6 +72,7 @@ export const KanbanToolOutputSchema = Type.Union([
     ok: Type.Literal(true), action: Type.Literal("read"), projectDir: Type.String(),
     card: Card, lane: Lane, nextLaneId: NullableString, ...Position,
     comments: Type.Array(Comment), commentCount: Type.Number(),
+    attachments: Type.Array(AttachmentRef),
     activity: Type.Array(ActivityLine), activityTotal: Type.Number(),
   }),
   Type.Object({
@@ -76,6 +88,10 @@ export const KanbanToolOutputSchema = Type.Union([
   Type.Object({
     ok: Type.Literal(true), action: StringEnum(["create", "update"] as const), projectDir: Type.String(), card: Card, lane: Lane,
     nextLaneId: NullableString, ...Position,
+  }),
+  Type.Object({
+    ok: Type.Literal(true), action: Type.Literal("read-attachment"), projectDir: Type.String(),
+    attachmentId: Type.String(), contentType: Type.String(), size: Type.Number(), url: Type.String(),
   }),
   Type.Object({
     ok: Type.Literal(false), code: StringEnum([

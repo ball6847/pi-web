@@ -9,6 +9,7 @@ import { copyText } from "@/lib/clipboard";
 import { resolveLocalFileHref, resolveLocalFileLink, shouldOpenLocalFileInApp, type FileLinkTarget } from "@/lib/file-links";
 import { encodeFilePathForApi } from "@/lib/file-paths";
 import { isAudioPath, isVideoPath } from "@/lib/file-types";
+import { resolveKanbanAttachmentProxyUrl } from "@/lib/kanban-attachments";
 import { isExternalMarkdownHref, jumpToMarkdownFragment, markdownAppUrlTransform, markdownDocumentRehypePlugins, markdownRehypePlugins, markdownRemarkPlugins, markdownTextLayoutRemarkPlugins, markdownUrlTransform, markdownUserRemarkPlugins, normalizeDisplayMath } from "@/lib/markdown";
 import { parseFenceBlock, splitMarkdownBlocks } from "@/lib/markdown-blocks";
 import { isPlantUmlLang } from "@/lib/plantuml";
@@ -53,13 +54,15 @@ function MarkdownImage({
   delete props.node;
   const href = typeof src === "string" ? src : undefined;
   const resolvedSrc = href && resolveImageSrc ? resolveImageSrc(href) : undefined;
-  const filePath = resolvedSrc === undefined && href ? resolveLocalFileHref(href, cwd) : null;
-  const mediaSrc = resolvedSrc ?? (filePath
+  const attachmentSrc = resolvedSrc === undefined && href ? resolveKanbanAttachmentProxyUrl(href) : undefined;
+  const mediaUrl = resolvedSrc ?? attachmentSrc;
+  const filePath = mediaUrl === undefined && href ? resolveLocalFileHref(href, cwd) : null;
+  const mediaSrc = mediaUrl ?? (filePath
     ? `/api/files/${encodeFilePathForApi(filePath)}?type=read`
     : href);
   // `![](take.wav)` is how a model shows a sound or clip it made, and an <img>
   // cannot play it. The file API already streams both with range requests.
-  const mediaPath = resolvedSrc ?? filePath ?? href?.split(/[?#]/, 1)[0] ?? "";
+  const mediaPath = mediaUrl ?? filePath ?? href?.split(/[?#]/, 1)[0] ?? "";
   const label = alt?.trim() ? alt : undefined;
   if (isAudioPath(mediaPath)) {
     return <audio controls preload="metadata" src={mediaSrc} aria-label={label} />;

@@ -1,8 +1,10 @@
 import { missingKanbanCoreConfigFailure, readKanbanCoreConfig, type KanbanCoreConfig } from "./kanban-core-config";
 import { resolveKanbanCoreDeviceId } from "./kanban-core-device";
+import { kanbanAttachmentCanonicalPath } from "./kanban-attachments";
 import {
   createKanbanCoreClient,
   type KanbanCoreActivityLine,
+  type KanbanCoreAttachment,
   type KanbanCoreCard,
   type KanbanCoreCardMutation,
   type KanbanCoreCardSummary,
@@ -18,6 +20,7 @@ import {
 } from "./kanban-core-client";
 import { createKanbanCoreProjectResolver, type KanbanCoreProjectResolver } from "./kanban-core-project";
 import {
+  kanbanToolAttachments,
   parseKanbanToolRequest,
   type KanbanActivityLineData,
   type KanbanCardSummaryData,
@@ -26,7 +29,7 @@ import {
   type KanbanToolFailure,
   type KanbanToolResult,
 } from "./kanban-tool-domain";
-import type { KanbanCard, KanbanComment, KanbanLane } from "./kanban-types";
+import type { KanbanAttachment, KanbanCard, KanbanComment, KanbanLane } from "./kanban-types";
 import { resolveProject } from "./worktree";
 
 type GitRunner = (cwd: string, args: string[]) => Promise<string>;
@@ -117,7 +120,17 @@ function laneCountData(lane: KanbanCoreLaneCount): { id: string; name: string; c
   return { id: lane.id, name: lane.name, cardCount: lane.cardCount };
 }
 
-function commentData(comment: KanbanCoreComment): KanbanComment {
+function attachmentData(attachment: KanbanCoreAttachment): KanbanAttachment {
+  return {
+    id: attachment.id,
+    boardId: attachment.boardId,
+    contentType: attachment.contentType,
+    size: attachment.size,
+    url: attachment.url,
+  };
+}
+
+function commentData(comment: KanbanCoreComment): KanbanComment & { attachments: KanbanAttachment[] } {
   return {
     id: comment.id,
     cardId: comment.cardId,
@@ -126,6 +139,7 @@ function commentData(comment: KanbanCoreComment): KanbanComment {
     sessionTitle: comment.sessionTitle,
     body: comment.body,
     createdAt: comment.createdAt,
+    attachments: Array.isArray(comment.attachments) ? comment.attachments.map(attachmentData) : [],
   };
 }
 
@@ -245,6 +259,7 @@ export async function executeKanbanCoreToolRequest(
       const result = await client.getCard(boardId, request.cardId, readIdentity);
       if (!result.ok) return mapCoreFailure(result, config.apiKey);
       const read = result.data;
+      const comments = read.comments.map(commentData);
       return {
         ok: true,
         action: "read",
@@ -254,10 +269,35 @@ export async function executeKanbanCoreToolRequest(
         nextLaneId: read.nextLaneId,
         currentCardId: read.currentCardId,
         revision: read.revision,
-        comments: read.comments.map(commentData),
+        comments,
         commentCount: read.commentCount,
+        attachments: kanbanToolAttachments(read.card.description, comments),
         activity: read.activity.map(activityLineData),
         activityTotal: read.activityTotal,
+      };
+    }
+
+    if (request.action === "read-attachment") {
+      const result = await client.getAttachment(boardId, request.attachmentId);
+      if (!result.ok) return mapCoreFailure(result, config.apiKey);
+      const download = result.data;
+      const contentType = download.contentType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+      if (!contentType.startsWith("image/")) {
+        return toolFailure(
+          "refused",
+          `Attachment "${request.attachmentId}" is ${download.contentType || "an unknown content type"}, not an image; only image attachments can be shown.`,
+          config.apiKey,
+        );
+      }
+      return {
+        ok: true,
+        action: "read-attachment",
+        projectDir,
+        attachmentId: request.attachmentId,
+        contentType,
+        size: download.bytes.byteLength,
+        url: kanbanAttachmentCanonicalPath(boardId, request.attachmentId),
+        image: { data: Buffer.from(download.bytes).toString("base64"), mimeType: contentType },
       };
     }
 

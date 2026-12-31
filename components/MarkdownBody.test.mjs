@@ -345,6 +345,22 @@ test("resolves an image source before local-file handling and falls through when
   assert.match(local, /<img[^>]+src="\/api\/files\/home\/me\/project\/docs\/tmp\/chart\.png\?type=read"/);
 });
 
+test("renders canonical kanban attachment images through the proxy by default", () => {
+  for (const props of [{}, { resolveImageSrc: () => undefined }, { keepLineBreaks: true }]) {
+    const html = renderMarkdown("![shot](/boards/board-1/attachments/att-1)", props);
+    assert.match(html, /<img[^>]+src="\/api\/kanban\/attachments\/board-1\/att-1"/);
+    assert.match(html, /<button[^>]+aria-label="Preview image: shot"/);
+    assert.doesNotMatch(html, /\/api\/files/);
+  }
+  const explicit = renderMarkdown("![shot](/boards/board-1/attachments/att-1)", {
+    resolveImageSrc: () => "/custom/image.png",
+  });
+  assert.match(explicit, /<img[^>]+src="\/custom\/image.png"/);
+  assert.doesNotMatch(explicit, /\/api\/kanban\/attachments/);
+  const notCanonical = renderMarkdown("![shot](/boards/board-1/attachments/att-1/extra)");
+  assert.match(notCanonical, /<img[^>]+src="\/api\/files\//);
+});
+
 test("shows an image at a Windows drive path through the file API (#2159)", () => {
   for (const props of [{ cwd: "D:/repro" }, { cwd: "D:/repro", onOpenFile: undefined }]) {
     const html = renderMarkdown("![rel](image.png)\n\n![abs](<D:/repro/image.png>)", props);

@@ -1,4 +1,5 @@
 import type { ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent";
+import { extractKanbanDescriptionAttachments } from "./kanban-attachments";
 import { readKanbanCoreNoticeBoard } from "./kanban-core-board";
 import { executeKanbanCoreToolRequest } from "./kanban-core-tool";
 import { cardForSession, kanbanBoardNotice, KANBAN_DELEGATED_NOTICE_TEMPLATE, kanbanNoticeValues, renderKanbanNoticeTemplate } from "./kanban-shared";
@@ -7,7 +8,7 @@ import { parseKanbanToolRequest, type KanbanToolResult } from "./kanban-tool-dom
 import { KanbanToolOutputSchema, KanbanToolParameters } from "./kanban-tool-schema";
 import { isReadOnlySelection } from "./mcp-read-only-policy";
 import { readSessionToolSelection } from "./session-tool-selection";
-import { KANBAN_LANE_INSTRUCTIONS_MAX, KANBAN_LANE_INSTRUCTIONS_TOTAL_MAX, KANBAN_NOTICE_LANE_LIMIT } from "./kanban-tool-limits";
+import { KANBAN_LANE_INSTRUCTIONS_MAX, KANBAN_LANE_INSTRUCTIONS_TOTAL_MAX, KANBAN_NOTICE_ATTACHMENT_LIMIT, KANBAN_NOTICE_LANE_LIMIT } from "./kanban-tool-limits";
 import { kanbanCardKey, type KanbanBoardResult, type KanbanCard, type KanbanLane } from "./kanban-types";
 import type { SessionEntry } from "./types";
 
@@ -183,6 +184,15 @@ export function kanbanCardNoticeLine(
   return renderKanbanNoticeTemplate(template, kanbanNoticeValues(lanes, card, cardKey));
 }
 
+export function kanbanAttachmentNoticeLine(card: KanbanCard): string | null {
+  const attachments = extractKanbanDescriptionAttachments(card.description);
+  if (attachments.length === 0) return null;
+  const shown = attachments.slice(0, KANBAN_NOTICE_ATTACHMENT_LIMIT).map((attachment) => attachment.id);
+  const rest = attachments.length - shown.length;
+  const ids = rest > 0 ? `${shown.join(", ")}, +${rest} more (kanban read lists them)` : shown.join(", ");
+  return `Kanban: this card has ${attachments.length} image attachment(s): ${ids}. Use the kanban tool with action "read-attachment" and the attachmentId to view one.`;
+}
+
 /**
  * The notice for a state change. Each half speaks only for itself: a link
  * change never re-sends the lanes, and neither re-sends the lane instructions.
@@ -212,8 +222,11 @@ export function kanbanCardNotice(
   };
   const lines: string[] = [];
   if (options.cardChanged !== false) {
-    if (card) lines.push(kanbanCardNoticeLine(lanes, card, options.cardKey ?? card.id, options.template));
-    else if (options.wasTracked) lines.push("Kanban: this session is no longer on a Kanban card.");
+    if (card) {
+      lines.push(kanbanCardNoticeLine(lanes, card, options.cardKey ?? card.id, options.template));
+      const attachmentLine = kanbanAttachmentNoticeLine(card);
+      if (attachmentLine) lines.push(attachmentLine);
+    } else if (options.wasTracked) lines.push("Kanban: this session is no longer on a Kanban card.");
   }
   if (options.lanesChanged !== false) lines.push(`Kanban lanes in board order: ${kanbanBoardLanesText(lanes)}`);
   if (options.laneInstrChanged !== false) {
@@ -229,6 +242,26 @@ function normalSessionIsReadOnly(ctx: ExtensionContext): boolean {
 }
 
 function toolResult(result: KanbanToolResult) {
+  if (result.ok && result.action === "read-attachment") {
+    const output = {
+      ok: true as const,
+      action: "read-attachment" as const,
+      projectDir: result.projectDir,
+      attachmentId: result.attachmentId,
+      contentType: result.contentType,
+      size: result.size,
+      url: result.url,
+    };
+    return {
+      content: [
+        { type: "text" as const, text: `Kanban attachment ${result.attachmentId}: ${result.contentType}, ${result.size} bytes. Shown below.` },
+        { type: "image" as const, data: result.image.data, mimeType: result.image.mimeType },
+      ],
+      structuredContent: output,
+      details: output,
+      isError: false,
+    };
+  }
   return {
     content: [{ type: "text" as const, text: result.ok ? JSON.stringify(result, null, 2) : `kanban ${result.code}: ${result.error}` }],
     structuredContent: result,
@@ -472,7 +505,9 @@ export function createKanbanExtension(options?: KanbanNoticeOptions): InlineExte
         description: "Read or manage tasks on this session's project Kanban board (shared by its worktrees). "
           + "read with no cardId lists the lanes with their card counts and your own linked card; it never sends every card body. "
           + "search finds cards by literal text (title or description) and/or one laneId, returning at most `limit` compact rows (id, title, laneId, excerpt); narrow with query instead of raising limit. "
-          + "read with cardId returns that one card in full, with its newest comments (bounded). "
+          + "read with cardId returns that one card in full, with its newest comments (bounded) and an attachments list naming description image refs and comment image attachments. "
+          + "Description markdown image URLs like /boards/{boardId}/attachments/{id} are server-side attachment references, not local files. "
+          + "To see an image, call the kanban tool with action \"read-attachment\" and the attachmentId from that list; the tool returns the image itself so you can see it. "
           + "A card is named by its key (like PIW-42, shown in every read and on the board) or its id; both work as cardId. "
           + "create requires title and defaults to an independent, sessionless Backlog card; an explicit work lane attaches it to this session. "
           + "update patches title/description/laneId; omitted fields stay unchanged, empty description clears it. Omit cardId to update your linked card. "
@@ -490,7 +525,7 @@ export function createKanbanExtension(options?: KanbanNoticeOptions): InlineExte
           // This belongs INSIDE execute, not only a tool_call hook: every direct
           // or nested execution must be checked against the executing session.
           if ((parsed.request.action === "create" || parsed.request.action === "update" || parsed.request.action === "comment") && isReadOnly(ctx)) {
-            return toolResult({ ok: false, code: "read-only", error: "This session is read-only. Use kanban read or search; switch to a write-capable session or subagent profile to create, update or comment on tasks." });
+            return toolResult({ ok: false, code: "read-only", error: "This session is read-only. Use kanban read, search, or read-attachment; switch to a write-capable session or subagent profile to create, update or comment on tasks." });
           }
           const sessionId = ctx.sessionManager.getSessionId();
           const delegatedFrom = await delegatedFromForSession(sessionId);
