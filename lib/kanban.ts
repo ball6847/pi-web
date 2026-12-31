@@ -1,7 +1,6 @@
 /**
  * Client store and hooks of the kanban board: a module-level cache of the
- * boards the server holds (`/api/kanban`, shared storage under `~/.pi/agent`;
- * see `lib/kanban-store.ts`).
+ * boards the server holds (`/api/kanban`, backed by kanban-core over HTTP).
  *
  * One entry per project directory — callers key by the project root
  * (`projectRoot ?? cwd`), which is also how the server matches sessions to a
@@ -22,11 +21,15 @@
 
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { applyKanbanAction, laneById } from "./kanban-shared";
+import { KANBAN_COMMENT_PAGE_LIMIT } from "./kanban-tool-limits";
 import {
+  KANBAN_ACTIVITY_PAGE_LIMIT,
   makeKanbanId,
   type KanbanAction,
+  type KanbanBindingResponse,
   type KanbanBoard,
   type KanbanBoardResponse,
+  type KanbanBoardSource,
   type KanbanCard,
   type KanbanActivity,
   type KanbanComment,
@@ -34,6 +37,7 @@ import {
 } from "./kanban-types";
 
 const KANBAN_URL = "/api/kanban";
+const KANBAN_BINDING_URL = "/api/kanban/binding";
 /** The cadence of the running-sessions poll in the sidebar; two open tabs converge within it. */
 const KANBAN_POLL_MS = 2500;
 /**
@@ -57,9 +61,21 @@ export interface KanbanBoardStatusView {
 // ---------------------------------------------------------------------------
 
 class KanbanRequestError extends Error {
-  constructor(message: string, readonly code?: string) {
+  constructor(message: string, readonly code?: string, readonly boardSource?: KanbanBoardSource) {
     super(message);
   }
+}
+
+function parseBoardSource(value: unknown): KanbanBoardSource | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  if (raw.mode !== "bound" && raw.mode !== "auto" && raw.mode !== "none") return undefined;
+  return {
+    mode: raw.mode,
+    ...(typeof raw.boardId === "string" && raw.boardId ? { boardId: raw.boardId } : {}),
+    ...(typeof raw.cardPrefix === "string" && raw.cardPrefix ? { cardPrefix: raw.cardPrefix } : {}),
+    ...(typeof raw.remoteUrl === "string" ? { remoteUrl: raw.remoteUrl } : raw.remoteUrl === null ? { remoteUrl: null } : {}),
+  };
 }
 
 async function requestJson(url: string, init?: RequestInit): Promise<Record<string, unknown>> {
@@ -75,6 +91,7 @@ async function requestJson(url: string, init?: RequestInit): Promise<Record<stri
     throw new KanbanRequestError(
       typeof body.error === "string" ? body.error : `HTTP ${response.status}`,
       typeof body.code === "string" ? body.code : undefined,
+      parseBoardSource(body.boardSource),
     );
   }
   return body;
@@ -86,7 +103,9 @@ async function requestBoard(url: string, init?: RequestInit): Promise<KanbanBoar
   if (!board || !Array.isArray(board.lanes) || !Array.isArray(board.cards) || typeof body.revision !== "number") {
     throw new KanbanRequestError("Unexpected kanban response");
   }
-  return { board, revision: body.revision };
+  const createdCardId = typeof body.createdCardId === "string" && body.createdCardId ? body.createdCardId : undefined;
+  const boardSource = parseBoardSource(body.boardSource);
+  return { board, revision: body.revision, ...(boardSource ? { boardSource } : {}), ...(createdCardId ? { createdCardId } : {}) };
 }
 
 async function requestRevision(cwd: string): Promise<number> {
@@ -97,6 +116,29 @@ async function requestRevision(cwd: string): Promise<number> {
 
 function errorMessage(err: unknown): string {
   return err instanceof Error && err.message ? err.message : String(err);
+}
+
+function parseBindingResponse(body: Record<string, unknown>): KanbanBindingResponse {
+  const raw = body.binding;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new KanbanRequestError("Unexpected kanban binding response");
+  }
+  const binding = raw as Record<string, unknown>;
+  if (
+    (binding.boardId !== null && typeof binding.boardId !== "string")
+    || (binding.source !== "bound" && binding.source !== "auto")
+  ) {
+    throw new KanbanRequestError("Unexpected kanban binding response");
+  }
+  const boards = Array.isArray(body.boards)
+    ? body.boards as KanbanBindingResponse["boards"]
+    : undefined;
+  return {
+    ok: true,
+    binding: binding as unknown as KanbanBindingResponse["binding"],
+    ...(boards === undefined ? {} : { boards }),
+    ...(typeof body.boardsError === "string" ? { boardsError: body.boardsError } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -115,6 +157,8 @@ interface Entry {
   serverBoard: KanbanBoard | null;
   /** `serverBoard` with `pending` applied: what components render. */
   board: KanbanBoard | null;
+  /** How the path resolved to its board (bound, automatic git remote, or none). */
+  boardSource: KanbanBoardSource | null;
   revision: number | null;
   pending: PendingWrite[];
   /** Writes that failed on a session that did not exist yet: `retry()` posts them again. */
@@ -156,6 +200,7 @@ function entryFor(key: string): Entry {
       key,
       serverBoard: null,
       board: null,
+      boardSource: null,
       revision: null,
       pending: [],
       retryable: [],
@@ -205,6 +250,10 @@ function adopt(entry: Entry, answer: KanbanBoardResponse): void {
   const same = entry.serverBoard !== null && JSON.stringify(entry.serverBoard) === JSON.stringify(answer.board);
   if (!same) entry.serverBoard = answer.board;
   entry.revision = answer.revision;
+  if (answer.boardSource !== undefined) {
+    const sameSource = entry.boardSource !== null && JSON.stringify(entry.boardSource) === JSON.stringify(answer.boardSource);
+    if (!sameSource) entry.boardSource = answer.boardSource;
+  }
 }
 
 /**
@@ -226,8 +275,16 @@ function fetchBoard(entry: Entry, report: boolean): Promise<void> {
       if (entry.errorSource === "load") clearError(entry);
       publish(entry);
     } catch (err) {
+      const source = err instanceof KanbanRequestError ? err.boardSource : undefined;
+      let sourceChanged = false;
+      if (source && (entry.boardSource === null || JSON.stringify(entry.boardSource) !== JSON.stringify(source))) {
+        entry.boardSource = source;
+        sourceChanged = true;
+      }
       if (report || !entry.serverBoard) {
         setError(entry, errorMessage(err), "load");
+        publish(entry);
+      } else if (sourceChanged) {
         publish(entry);
       }
     } finally {
@@ -314,7 +371,7 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function runWrite(entry: Entry, write: PendingWrite): Promise<void> {
+async function runWrite(entry: Entry, write: PendingWrite): Promise<KanbanBoardResponse | null> {
   for (;;) {
     try {
       const answer = await requestBoard(KANBAN_URL, {
@@ -327,7 +384,7 @@ async function runWrite(entry: Entry, write: PendingWrite): Promise<void> {
       entry.pending = entry.pending.filter((item) => item !== write);
       clearError(entry);
       publish(entry);
-      return;
+      return answer;
     } catch (err) {
       const code = err instanceof KanbanRequestError ? err.code : undefined;
       if (code === "session-missing" && write.attempts < SESSION_MISSING_RETRIES) {
@@ -342,18 +399,20 @@ async function runWrite(entry: Entry, write: PendingWrite): Promise<void> {
       publish(entry);
       // A request that never got an answer may still have landed: resync quietly.
       void fetchBoard(entry, false);
-      return;
+      return null;
     }
   }
 }
 
 /** Applies one action optimistically and posts it; writes of a board go out one at a time, in order. */
-function enqueue(entry: Entry, action: KanbanAction): void {
+function enqueue(entry: Entry, action: KanbanAction): Promise<KanbanBoardResponse | null> {
   const write: PendingWrite = { action, now: Date.now(), attempts: 0 };
   entry.pending = [...entry.pending, write];
   publish(entry);
   const run = () => runWrite(entry, write);
-  entry.writeChain = entry.writeChain.then(run, run);
+  const result = entry.writeChain.then(run, run);
+  entry.writeChain = result.then(() => undefined, () => undefined);
+  return result;
 }
 
 function retryBoard(key: string): void {
@@ -367,20 +426,50 @@ function retryBoard(key: string): void {
   void fetchBoard(entry, true);
 }
 
+/** Fetch the board again, e.g. after a path binding changed which board the project resolves to. */
+export async function kanbanReloadBoard(projectDir: string | null): Promise<void> {
+  if (!projectDir) return;
+  const entry = entryFor(projectDir);
+  if (entry.fetching) await entry.fetching;
+  clearError(entry);
+  publish(entry);
+  await fetchBoard(entry, true);
+}
+
+export async function kanbanGetBinding(projectDir: string): Promise<KanbanBindingResponse> {
+  const body = await requestJson(`${KANBAN_BINDING_URL}?cwd=${encodeURIComponent(projectDir)}`);
+  return parseBindingResponse(body);
+}
+
+export async function kanbanSetBinding(projectDir: string, boardId: string | null): Promise<KanbanBindingResponse> {
+  const body = await requestJson(KANBAN_BINDING_URL, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ cwd: projectDir, boardId }),
+  });
+  return parseBindingResponse(body);
+}
+
 /**
  * The shared reducers are the validation: a refusal (null) never posts and
  * nothing changes. A board that is not loaded yet cannot be validated, so
- * nothing is done. Returns the optimistic board, or null when refused.
+ * nothing is done.
  */
-function mutate(projectDir: string | null, action: KanbanAction): KanbanBoard | null {
+function startMutation(
+  projectDir: string | null,
+  action: KanbanAction,
+): { optimistic: KanbanBoard; write: Promise<KanbanBoardResponse | null> } | null {
   const entry = projectDir ? entries.get(projectDir) : undefined;
   if (!entry?.board) return null;
   const next = applyKanbanAction(entry.board, action, Date.now());
   if (!next) return null;
   // The same board back: nothing changed, nothing to post.
-  if (next === entry.board) return next;
-  enqueue(entry, action);
-  return next;
+  if (next === entry.board) return { optimistic: next, write: Promise.resolve(null) };
+  return { optimistic: next, write: enqueue(entry, action) };
+}
+
+function mutate(projectDir: string | null, action: KanbanAction): KanbanBoard | null {
+  return startMutation(projectDir, action)?.optimistic ?? null;
 }
 
 // ---------------------------------------------------------------------------
@@ -401,6 +490,13 @@ function useWatchBoard(projectDir: string | null, creating = false): void {
 export function useKanbanBoard(projectDir: string | null): KanbanBoard | null {
   useWatchBoard(projectDir, false);
   const getSnapshot = useCallback(() => (projectDir ? entries.get(projectDir)?.board ?? null : null), [projectDir]);
+  return useSyncExternalStore(subscribe, getSnapshot, () => null);
+}
+
+/** How the path resolved to its board, reactive and updated with every board answer. */
+export function useKanbanBoardSource(projectDir: string | null): KanbanBoardSource | null {
+  useWatchBoard(projectDir, false);
+  const getSnapshot = useCallback(() => (projectDir ? entries.get(projectDir)?.boardSource ?? null : null), [projectDir]);
   return useSyncExternalStore(subscribe, getSnapshot, () => null);
 }
 
@@ -498,18 +594,25 @@ export function kanbanSetCardPrefix(projectDir: string | null, prefix: string): 
  */
 export function kanbanSetNotice(
   projectDir: string | null,
-  patch: { template?: string; reminderTurns?: number },
+  patch: { template?: string; reminderTurns?: number | null },
 ): void {
   mutate(projectDir, { action: "set-notice", ...patch });
 }
-export function kanbanAddCard(
+export async function kanbanAddCard(
   projectDir: string | null,
   laneId: string,
   input: { title: string; description?: string; sessionId?: string | null; sessionTitle?: string | null },
-): KanbanCard | null {
+): Promise<KanbanCard | null> {
   const cardId = makeKanbanId();
-  const next = mutate(projectDir, { action: "add-card", laneId, ...input, cardId });
-  return next?.cards.find((card) => card.id === cardId) ?? null;
+  const started = startMutation(projectDir, { action: "add-card", laneId, ...input, cardId });
+  if (!started) return null;
+  const optimistic = started.optimistic.cards.find((card) => card.id === cardId) ?? null;
+  const answer = await started.write;
+  if (!answer) return null;
+  const createdId = answer.createdCardId ?? cardId;
+  const real = answer.board.cards.find((card) => card.id === createdId);
+  if (real) return real;
+  return optimistic ? { ...optimistic, id: createdId } : null;
 }
 export function kanbanUpdateCard(projectDir: string | null, cardId: string, patch: { title?: string; description?: string }): void {
   mutate(projectDir, { action: "edit-card", cardId, ...patch });
@@ -590,11 +693,11 @@ export function kanbanBoardSnapshot(projectDir: string): KanbanBoard | null {
  * prompt route *before* the first run) instead of posting the same link again:
  * the cache shows it at once, and the next poll sees the revision it already has.
  */
-export function kanbanAdoptServerBoard(projectDir: string, board: KanbanBoard, revision: number): void {
+export function kanbanAdoptServerBoard(projectDir: string, board: KanbanBoard, revision: number, boardSource?: KanbanBoardSource): void {
   const entry = entries.get(projectDir);
   if (!entry) return;
   entry.loadId += 1;
-  adopt(entry, { board, revision });
+  adopt(entry, { board, revision, ...(boardSource ? { boardSource } : {}) });
   clearError(entry);
   publish(entry);
 }
@@ -637,20 +740,36 @@ export interface KanbanCommentsView {
   total: number;
   status: KanbanCommentsStatus;
   error?: string;
+  /** Older notes exist beyond the loaded pages (`Load older`). */
+  hasMore: boolean;
+  /** A `Load older` page is in flight. */
+  loadingOlder: boolean;
+  loadOlder(): void;
 }
 
 const EMPTY_COMMENTS: KanbanComment[] = [];
-const LOADING_COMMENTS: KanbanCommentsView = { comments: EMPTY_COMMENTS, total: 0, status: "loading" };
+const LOADING_COMMENTS: KanbanCommentsView = {
+  comments: EMPTY_COMMENTS,
+  total: 0,
+  status: "loading",
+  hasMore: false,
+  loadingOlder: false,
+  loadOlder: () => {},
+};
 
 interface CommentEntry {
   comments: KanbanComment[];
+  firstPage: KanbanComment[];
+  olderComments: KanbanComment[];
   total: number;
   revision: number | null;
   status: KanbanCommentsStatus;
   error: string | null;
+  loadingOlder: boolean;
   view: KanbanCommentsView;
-  /** Bumped by every fetch: an answer that arrives after a newer one is dropped. */
+  /** Bumped by every first-page fetch: an answer that arrives after a newer one is dropped. */
   loadId: number;
+  loadOlder(): void;
 }
 
 const commentEntries = new Map<string, CommentEntry>();
@@ -667,44 +786,111 @@ function commentKey(projectDir: string, cardId: string): string {
   return `${projectDir}\u0000${cardId}`;
 }
 
-function commentEntryFor(key: string): CommentEntry {
-  let entry = commentEntries.get(key);
-  if (!entry) {
-    entry = { comments: EMPTY_COMMENTS, total: 0, revision: null, status: "loading", error: null, view: LOADING_COMMENTS, loadId: 0 };
-    commentEntries.set(key, entry);
-  }
-  return entry;
+function commentsHaveMore(entry: CommentEntry): boolean {
+  return entry.comments.length < entry.total;
 }
 
 /** Rebuilds the view only when it changed: `useSyncExternalStore` needs a stable snapshot. */
 function publishComments(entry: CommentEntry): void {
   const error = entry.error ?? undefined;
-  if (entry.view.comments !== entry.comments || entry.view.total !== entry.total
-    || entry.view.status !== entry.status || entry.view.error !== error) {
-    entry.view = error === undefined
-      ? { comments: entry.comments, total: entry.total, status: entry.status }
-      : { comments: entry.comments, total: entry.total, status: entry.status, error };
+  const hasMore = commentsHaveMore(entry);
+  if (
+    entry.view.comments !== entry.comments ||
+    entry.view.total !== entry.total ||
+    entry.view.status !== entry.status ||
+    entry.view.error !== error ||
+    entry.view.hasMore !== hasMore ||
+    entry.view.loadingOlder !== entry.loadingOlder
+  ) {
+    entry.view = {
+      comments: entry.comments,
+      total: entry.total,
+      status: entry.status,
+      ...(error === undefined ? {} : { error }),
+      hasMore,
+      loadingOlder: entry.loadingOlder,
+      loadOlder: entry.loadOlder,
+    };
   }
   for (const listener of commentListeners) listener();
 }
 
-async function fetchComments(projectDir: string, cardId: string): Promise<void> {
-  const entry = commentEntryFor(commentKey(projectDir, cardId));
-  const loadId = ++entry.loadId;
+/** Fetches the newest page (`before` = null, laid in front of older pages) or one older page. */
+async function fetchComments(projectDir: string, cardId: string, before: string | null): Promise<void> {
+  const entry = commentEntryFor(projectDir, cardId);
+  if (before === null) entry.loadId += 1;
+  const loadId = entry.loadId;
+  if (before !== null) {
+    entry.loadingOlder = true;
+    publishComments(entry);
+  }
   try {
-    const body = await requestJson(`${KANBAN_URL}/comments?cwd=${encodeURIComponent(projectDir)}&cardId=${encodeURIComponent(cardId)}`);
+    const cursor = before === null ? "" : `&before=${encodeURIComponent(before)}`;
+    const body = await requestJson(
+      `${KANBAN_URL}/comments?cwd=${encodeURIComponent(projectDir)}&cardId=${encodeURIComponent(cardId)}&limit=${KANBAN_COMMENT_PAGE_LIMIT}${cursor}`,
+    );
     if (loadId !== entry.loadId) return;
-    entry.comments = Array.isArray(body.comments) ? (body.comments as KanbanComment[]) : EMPTY_COMMENTS;
+    const page = Array.isArray(body.comments) ? (body.comments as KanbanComment[]) : EMPTY_COMMENTS;
+    if (before === null) {
+      const boundary = page[0];
+      let keptOlder = EMPTY_COMMENTS;
+      if (boundary && entry.olderComments.length > 0) {
+        if (entry.firstPage.some((comment) => comment.id === boundary.id)) {
+          keptOlder = entry.olderComments;
+        } else {
+          const boundaryIndex = entry.olderComments.findIndex((comment) => comment.id === boundary.id);
+          if (boundaryIndex !== -1) keptOlder = entry.olderComments.slice(0, boundaryIndex);
+        }
+      }
+      entry.firstPage = page;
+      entry.olderComments = keptOlder;
+      entry.comments = keptOlder.length === 0 ? page : [...keptOlder, ...page];
+    } else {
+      const older = page.length === 0 ? entry.olderComments : [...page, ...entry.olderComments];
+      entry.olderComments = older;
+      entry.comments = older.length === 0 ? entry.firstPage : [...older, ...entry.firstPage];
+    }
     entry.total = typeof body.total === "number" ? body.total : entry.comments.length;
     entry.revision = typeof body.revision === "number" ? body.revision : null;
     entry.status = "ready";
     entry.error = null;
   } catch (err) {
     if (loadId !== entry.loadId) return;
-    entry.status = "error";
-    entry.error = errorMessage(err);
+    if (before === null) {
+      entry.status = "error";
+      entry.error = errorMessage(err);
+    }
+  } finally {
+    if (before !== null && loadId === entry.loadId) entry.loadingOlder = false;
+    publishComments(entry);
   }
-  publishComments(entry);
+}
+
+function commentEntryFor(projectDir: string, cardId: string): CommentEntry {
+  const key = commentKey(projectDir, cardId);
+  let entry = commentEntries.get(key);
+  if (!entry) {
+    const created: CommentEntry = {
+      comments: EMPTY_COMMENTS,
+      firstPage: EMPTY_COMMENTS,
+      olderComments: EMPTY_COMMENTS,
+      total: 0,
+      revision: null,
+      status: "loading",
+      error: null,
+      loadingOlder: false,
+      view: LOADING_COMMENTS,
+      loadId: 0,
+      loadOlder: () => {
+        const oldest = created.comments[0];
+        if (!oldest || created.loadingOlder || !commentsHaveMore(created)) return;
+        void fetchComments(projectDir, cardId, oldest.id);
+      },
+    };
+    entry = created;
+    commentEntries.set(key, entry);
+  }
+  return entry;
 }
 
 /**
@@ -731,7 +917,7 @@ export function useKanbanCardComments(projectDir: string | null, cardId: string 
     const entry = commentEntries.get(commentKey(projectDir, cardId));
     // The write that moved the revision may have been this tab's own comment.
     if (entry?.status === "ready" && entry.revision === revision) return;
-    void fetchComments(projectDir, cardId);
+    void fetchComments(projectDir, cardId, null);
   }, [projectDir, cardId, revision]);
   return view;
 }
@@ -750,13 +936,13 @@ async function postComment(projectDir: string, cardId: string, action: { action:
       publish(entry);
     }
   } catch (err) {
-    const entry = commentEntryFor(commentKey(projectDir, cardId));
+    const entry = commentEntryFor(projectDir, cardId);
     entry.status = "error";
     entry.error = errorMessage(err);
     publishComments(entry);
     return;
   }
-  await fetchComments(projectDir, cardId);
+  await fetchComments(projectDir, cardId, null);
 }
 
 /** A person's note on a card. The server stamps the author (`user`) and the time. */
@@ -802,6 +988,8 @@ const EMPTY_ACTIVITY: KanbanActivity[] = [];
 
 interface ActivityEntry {
   activity: KanbanActivity[];
+  firstPage: KanbanActivity[];
+  olderActivity: KanbanActivity[];
   total: number;
   revision: number | null;
   status: KanbanActivityStatus;
@@ -827,10 +1015,14 @@ function activityKey(projectDir: string, cardId: string): string {
   return `${projectDir}\u0000${cardId}`;
 }
 
+function activityHasMore(entry: ActivityEntry): boolean {
+  return entry.activity.length < entry.total;
+}
+
 /** The stable view `useSyncExternalStore` needs: a new one only when something it shows changed. */
 function publishActivity(entry: ActivityEntry): void {
   const error = entry.error ?? undefined;
-  const hasMore = entry.activity.length < entry.total;
+  const hasMore = activityHasMore(entry);
   const view = entry.view;
   if (
     view.activity !== entry.activity ||
@@ -869,18 +1061,28 @@ async function fetchActivity(key: string, projectDir: string, cardId: string, be
   try {
     const cursor = before === null ? "" : `&before=${encodeURIComponent(before)}`;
     const body = await requestJson(
-      `${KANBAN_URL}/activity?cwd=${encodeURIComponent(projectDir)}&cardId=${encodeURIComponent(cardId)}${cursor}`,
+      `${KANBAN_URL}/activity?cwd=${encodeURIComponent(projectDir)}&cardId=${encodeURIComponent(cardId)}&limit=${KANBAN_ACTIVITY_PAGE_LIMIT}${cursor}`,
     );
     if (loadId !== entry.loadId) return;
     const page = Array.isArray(body.activity) ? (body.activity as KanbanActivity[]) : EMPTY_ACTIVITY;
     if (before === null) {
-      // Rows this tab loaded earlier are older than the newest page's first row,
-      // so they keep their place in front of it.
-      const known = new Set(page.map((event) => event.id));
-      const older = entry.activity.filter((event) => !known.has(event.id));
-      entry.activity = older.length === 0 ? page : [...older, ...page];
+      const boundary = page[0];
+      let keptOlder = EMPTY_ACTIVITY;
+      if (boundary && entry.olderActivity.length > 0) {
+        if (entry.firstPage.some((event) => event.id === boundary.id)) {
+          keptOlder = entry.olderActivity;
+        } else {
+          const boundaryIndex = entry.olderActivity.findIndex((event) => event.id === boundary.id);
+          if (boundaryIndex !== -1) keptOlder = entry.olderActivity.slice(0, boundaryIndex);
+        }
+      }
+      entry.firstPage = page;
+      entry.olderActivity = keptOlder;
+      entry.activity = keptOlder.length === 0 ? page : [...keptOlder, ...page];
     } else {
-      entry.activity = [...page, ...entry.activity];
+      const older = page.length === 0 ? entry.olderActivity : [...page, ...entry.olderActivity];
+      entry.olderActivity = older;
+      entry.activity = older.length === 0 ? entry.firstPage : [...older, ...entry.firstPage];
     }
     entry.total = typeof body.total === "number" ? body.total : entry.activity.length;
     entry.revision = typeof body.revision === "number" ? body.revision : null;
@@ -904,6 +1106,8 @@ function activityEntryFor(projectDir: string, cardId: string): ActivityEntry {
   if (!entry) {
     const created: ActivityEntry = {
       activity: EMPTY_ACTIVITY,
+      firstPage: EMPTY_ACTIVITY,
+      olderActivity: EMPTY_ACTIVITY,
       total: 0,
       revision: null,
       status: "loading",
@@ -920,7 +1124,7 @@ function activityEntryFor(projectDir: string, cardId: string): ActivityEntry {
       loadId: 0,
       loadOlder: () => {
         const oldest = created.activity[0];
-        if (!oldest || created.loadingOlder || created.activity.length >= created.total) return;
+        if (!oldest || created.loadingOlder || !activityHasMore(created)) return;
         void fetchActivity(key, projectDir, cardId, oldest.id);
       },
     };

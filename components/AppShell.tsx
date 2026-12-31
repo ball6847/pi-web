@@ -1384,7 +1384,7 @@ export function AppShell() {
         // started, so the run's own board notice already named the card. Adopt
         // the board it answers with; posting the same link again would only
         // rewrite it.
-        kanbanAdoptServerBoard(dir, kanban.board, kanban.revision);
+        kanbanAdoptServerBoard(dir, kanban.board, kanban.revision, kanban.boardSource);
       } else if (kanban) {
         // The route answered with the board's refusal: the card was taken or
         // deleted while the composer waited, or the lane is gone. The strip says
@@ -2158,7 +2158,7 @@ export function AppShell() {
   }, []);
   const showChat = selectedSession !== null || effectiveNewSessionCwd !== null;
   // Kanban: one board per project directory, shared by all its worktrees
-  // (stored under the agent dir, `lib/kanban-store.ts`), created on
+  // (served by kanban-core over HTTP), created on
   // demand for every project. The center switches between the chat and that
   // project's board; the chat keeps a thin strip with this session's card.
   const composerBoardDir = selectedSession === null && effectiveNewSessionCwd

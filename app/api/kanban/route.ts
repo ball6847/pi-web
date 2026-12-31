@@ -1,31 +1,35 @@
 import { NextResponse } from "next/server";
 import { KANBAN_COMMENT_MAX, KANBAN_LANE_INSTRUCTIONS_MAX, KANBAN_NOTICE_TEMPLATE_MAX, KANBAN_REMINDER_TURNS_MAX } from "@/lib/kanban-tool-limits";
-import { KANBAN_PREFIX_MAX, type KanbanBoardResponse, type KanbanRequest } from "@/lib/kanban-types";
 import {
-  applyMutation,
-  getBoardRevision,
-  readBoard,
-  validateKanbanCwd,
+  KANBAN_PREFIX_MAX,
+  type KanbanBoardResponse,
   type KanbanBoardResult,
   type KanbanFailure,
   type KanbanFailureCode,
-} from "@/lib/kanban-store";
+  type KanbanRequest,
+} from "@/lib/kanban-types";
+import { readKanbanCoreBoard, readKanbanCoreRevision } from "@/lib/kanban-core-board";
+import { applyKanbanCoreMutation } from "@/lib/kanban-core-mutations";
+import { validateKanbanCwd } from "@/lib/kanban-cwd";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 
-// The project's kanban board, shared by every worktree of the repository
-// (`<agentDir>/kanban/<encoded-project-root>/kanban.json`; `lib/kanban-store.ts`).
+// The project's kanban board, backed by kanban-core (`KANBAN_CORE_BASE_URL`,
+// `KANBAN_CORE_API_KEY`) and shared by every worktree of the repository.
 //
-// GET  ?cwd=<absolute project folder>           → { board, revision }; a board
+// GET  ?cwd=<absolute project folder>           → { board, revision, boardSource? }; a board
 //      never written is created with the default lanes (the one write a GET makes),
 //      importing the project's old `.pi/kanban.json` first, and cards whose
 //      session is gone are unlinked. With ?create=0 a missing board reads as
-//      empty (revision 0) and nothing is written or imported.
+//      empty (revision 0) and nothing is written or imported. `boardSource`
+//      carries the resolver's mode (bound, auto, none), board id, card prefix
+//      and git remote so the header chip needs no separate request.
 // GET  ?cwd=...&revOnly=1                       → { revision }, a pure stat: no
 //      parse, no write, no pruning (the client's poll).
-// POST { cwd, action, ...payload }              → { board, revision }
+// POST { cwd, action, ...payload }              → { board, revision, createdCardId? }
 //      add-card { laneId, title, description?, sessionId?, sessionTitle?, cardId? }
+//      create-card-for-session answers createdCardId, the backend-assigned card id.
 //      edit-card { cardId, title?, description? }      delete-card { cardId }
-//      move-card { cardId, laneId, beforeCardId? }   advance-card { cardId }
+//      move-card { cardId, laneId, beforeCardId? | position? } advance-card { cardId }
 //      link-session { cardId, sessionId, sessionTitle } unlink-session { cardId }
 //      create-card-for-session { sessionId, sessionTitle, laneId|null, cardId? }
 //      add-lane { name, description?, laneId? }        rename-lane { laneId, name }
@@ -34,6 +38,7 @@ import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security"
 //      delete-lane { laneId }
 //      set-card-prefix { prefix }        (the board's card key: `PIW-42`)
 //      set-notice { template?, reminderTurns? }   (the run's card line, and its repeat)
+//      add-comment { cardId, body }              delete-comment { cardId, commentId }
 //
 // Every answer that is not a board is a typed refusal `{ error, code }`, never
 // a stack: 400 invalid (the request, the folder, a rule of the board), 403 for
@@ -41,7 +46,8 @@ import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security"
 // the project, 423 while another process holds the file, 500 otherwise. The
 // folder is checked first, exactly as `/api/mcp` checks its project.
 
-const STATUS: Record<KanbanFailureCode, number> = {
+const STATUS: Record<KanbanFailureCode | "invalid-request", number> = {
+  "invalid-request": 400,
   "cwd-invalid": 400,
   "cwd-not-directory": 400,
   "cwd-denied": 403,
@@ -65,12 +71,21 @@ function refusal(status: number, code: string, error: string) {
 }
 
 function failureResponse(failure: KanbanFailure) {
-  return refusal(STATUS[failure.code] ?? 500, failure.code, failure.error);
+  return NextResponse.json({
+    error: failure.error,
+    code: failure.code,
+    ...(failure.boardSource ? { boardSource: failure.boardSource } : {}),
+  }, { status: STATUS[failure.code] ?? 500 });
 }
 
 function boardResponse(result: KanbanBoardResult) {
   if (!result.ok) return failureResponse(result);
-  return NextResponse.json({ board: result.board, revision: result.revision } satisfies KanbanBoardResponse);
+  return NextResponse.json({
+    board: result.board,
+    revision: result.revision,
+    ...(result.boardSource ? { boardSource: result.boardSource } : {}),
+    ...(result.createdCardId ? { createdCardId: result.createdCardId } : {}),
+  } satisfies KanbanBoardResponse);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -96,10 +111,21 @@ function optional(body: Record<string, unknown>, key: string, max: number): stri
   return value;
 }
 
-/** The reminder's turn count: a whole number of turns, 0 (off) up to the cap. */
-function optionalTurns(body: Record<string, unknown>, key: string, max: number): number | undefined {
+/** An optional insertion index: a non-negative integer. */
+function optionalPosition(body: Record<string, unknown>, key: string): number | undefined {
   const value = body[key];
   if (value === undefined || value === null) return undefined;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    throw new Invalid(`${key} must be a non-negative integer`);
+  }
+  return value;
+}
+
+/** The reminder's turn count: a whole number of turns, 0 (off) up to the cap, or null to clear. */
+function optionalTurns(body: Record<string, unknown>, key: string, max: number): number | null | undefined {
+  const value = body[key];
+  if (value === undefined) return undefined;
+  if (value === null) return null;
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > max) {
     throw new Invalid(`${key} must be a whole number of turns from 0 to ${max}`);
   }
@@ -127,13 +153,20 @@ function readAction(body: Record<string, unknown>): KanbanRequest {
     }
     case "delete-card":
       return { action: "delete-card", cardId: required(body, "cardId", MAX_ID) };
-    case "move-card":
+    case "move-card": {
+      const beforeCardId = optional(body, "beforeCardId", MAX_ID) ?? null;
+      const position = optionalPosition(body, "position");
+      if (position !== undefined && beforeCardId !== null) {
+        throw new Invalid("move-card accepts beforeCardId or position, not both");
+      }
       return {
         action: "move-card",
         cardId: required(body, "cardId", MAX_ID),
         laneId: required(body, "laneId", MAX_ID),
-        beforeCardId: optional(body, "beforeCardId", MAX_ID) ?? null,
+        beforeCardId,
+        ...(position === undefined ? {} : { position }),
       };
+    }
     case "advance-card":
       return { action: "advance-card", cardId: required(body, "cardId", MAX_ID) };
     case "link-session":
@@ -202,7 +235,11 @@ function readAction(body: Record<string, unknown>): KanbanRequest {
         body: required(body, "body", KANBAN_COMMENT_MAX),
       };
     case "delete-comment":
-      return { action: "delete-comment", commentId: required(body, "commentId", MAX_ID) };
+      return {
+        action: "delete-comment",
+        cardId: required(body, "cardId", MAX_ID),
+        commentId: required(body, "commentId", MAX_ID),
+      };
     default:
       throw new Invalid("Unknown action");
   }
@@ -213,16 +250,16 @@ export async function GET(req: Request) {
   const valid = await validateKanbanCwd(params.get("cwd"));
   if (!valid.ok) return failureResponse(valid);
   if (params.get("revOnly") === "1") {
-    const result = await getBoardRevision(valid.cwd);
+    const result = await readKanbanCoreRevision(valid.cwd);
     return result.ok ? NextResponse.json({ revision: result.revision }) : failureResponse(result);
   }
-  // Only the creating read can write (first-read auto-create, pruning), and a
+  // Only the creating read can write (first-read auto-create), and a
   // cross-site no-cors GET cannot read the body anyway — so the request gate is
   // needed exactly there. `create=0` never writes (the strip and composer
   // watchers use it): a missing board reads as empty, revision 0.
   const creating = params.get("create") !== "0";
   if (creating && !isApiRequestAllowed(req)) return refusal(403, "request-denied", "Untrusted API request");
-  return boardResponse(await readBoard(valid.cwd, { create: creating }));
+  return boardResponse(await readKanbanCoreBoard(valid.cwd, { creating }));
 }
 
 export async function POST(req: Request) {
@@ -246,7 +283,5 @@ export async function POST(req: Request) {
     if (error instanceof Invalid) return refusal(400, "invalid-request", error.message);
     throw error;
   }
-  // The store re-checks the folder and, for an action that links a session,
-  // that the session exists (404), then prunes dead links from the result.
-  return boardResponse(await applyMutation(valid.cwd, action));
+  return boardResponse(await applyKanbanCoreMutation(valid.cwd, action));
 }

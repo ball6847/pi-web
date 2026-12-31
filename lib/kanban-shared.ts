@@ -563,13 +563,17 @@ export function renderKanbanNoticeTemplate(template: string, values: KanbanNotic
  */
 export function setNotice(
   board: KanbanBoard,
-  patch: { template?: string; reminderTurns?: number },
+  patch: { template?: string; reminderTurns?: number | null },
 ): KanbanBoard | null {
   const current = kanbanBoardNotice(board);
   const template = patch.template === undefined
     ? current.template
     : [...patch.template.trim()].slice(0, KANBAN_NOTICE_TEMPLATE_MAX).join("");
-  const turns = patch.reminderTurns === undefined ? current.reminderTurns : patch.reminderTurns;
+  const turns = patch.reminderTurns === undefined
+    ? current.reminderTurns
+    : patch.reminderTurns === null
+      ? 0
+      : patch.reminderTurns;
   if (!Number.isInteger(turns) || turns < 0 || turns > KANBAN_REMINDER_TURNS_MAX) return null;
   if (template === current.template && turns === current.reminderTurns) return board;
   const next: KanbanBoard = { ...board };
