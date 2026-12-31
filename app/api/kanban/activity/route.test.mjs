@@ -175,6 +175,10 @@ test("GET defaults the activity page limit and rejects invalid limit or before",
 
   const defaulted = await getActivity(f.project);
   assert.equal(defaulted.status, 200);
+  assert.equal(f.requests.at(-1).path, `/boards/${BOARD_ID}/cards/card-1/activity?limit=10`);
+
+  const maxed = await getActivity(f.project, "&limit=50");
+  assert.equal(maxed.status, 200);
   assert.equal(f.requests.at(-1).path, `/boards/${BOARD_ID}/cards/card-1/activity?limit=50`);
 
   const requestsBefore = f.requests.length;

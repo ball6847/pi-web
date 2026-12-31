@@ -21,6 +21,7 @@ const { canRestInLane } = await createJiti(import.meta.url).import("../lib/kanba
 const { kanbanSessionOptions } = await createJiti(import.meta.url).import("../lib/kanban-sessions.ts");
 // The key a card is drawn by (PIW-7): the real one, so a fixture's shape must be real too.
 const { kanbanCardKey } = await createJiti(import.meta.url).import("../lib/kanban-types.ts");
+const { KANBAN_COMMENT_PAGE_LIMIT } = await createJiti(import.meta.url).import("../lib/kanban-tool-limits.ts");
 
 const text = await readFile(new URL("./KanbanCardDetail.tsx", import.meta.url), "utf8");
 const source = ts.createSourceFile("KanbanCardDetail.tsx", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -482,6 +483,37 @@ test("Load older paging appears for the comments and activity feeds and fetches 
   assert.deepEqual(controls[0].props.children, ["kanban.activityLoadOlder"]);
   controls[0].props.onClick();
   assert.deepEqual(ui.calls, [["loadOlderComments"], ["loadOlderActivity"]]);
+});
+
+test("Load older paging appears after a 20-comment first page when the thread has 25", (t) => {
+  const comments = Array.from({ length: KANBAN_COMMENT_PAGE_LIMIT }, (_, index) => ({
+    id: `c${index + 1}`,
+    cardId: "card-1",
+    author: "user",
+    sessionId: null,
+    sessionTitle: null,
+    body: `Note ${index + 1}`,
+    createdAt: index + 1,
+  }));
+  let ui;
+  ui = setup({
+    commentsView: {
+      status: "ready",
+      comments,
+      total: comments.length + 5,
+      hasMore: true,
+      loadingOlder: false,
+      loadOlder: () => ui.calls.push(["loadOlderComments"]),
+    },
+  });
+  t.after(() => ui.cleanup());
+  const view = ui.render(boardOf([card("lane-todo")]));
+
+  const controls = all(view.result, (node) => node.type === "button" && node.props["data-kanban-load-older"] === true);
+  assert.equal(controls.length, 1, "20 of 25 comments leaves older rows to load");
+  assert.equal(controls[0].props.disabled, false);
+  controls[0].props.onClick();
+  assert.deepEqual(ui.calls, [["loadOlderComments"]]);
 });
 
 test("Load older paging hides when neither feed has older rows", (t) => {

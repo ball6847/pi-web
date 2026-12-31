@@ -142,8 +142,11 @@ export interface KanbanActivityResponse {
   revision: number;
 }
 
-/** `GET /api/kanban/activity` answers at most this many rows per request. */
-export const KANBAN_ACTIVITY_PAGE_LIMIT = 50;
+/** `GET /api/kanban/activity` default page size and the client's requested page size. */
+export const KANBAN_ACTIVITY_PAGE_LIMIT = 10;
+
+/** The activity page limit ceiling the route accepts, matching kanban-core. */
+export const KANBAN_ACTIVITY_PAGE_MAX = 50;
 
 /** Events kept per card; the oldest are dropped as new ones are written. */
 export const KANBAN_ACTIVITY_KEEP = 200;

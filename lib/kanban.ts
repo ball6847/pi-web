@@ -673,12 +673,13 @@ const LOADING_COMMENTS: KanbanCommentsView = {
 
 interface CommentEntry {
   comments: KanbanComment[];
+  firstPage: KanbanComment[];
+  olderComments: KanbanComment[];
   total: number;
   revision: number | null;
   status: KanbanCommentsStatus;
   error: string | null;
   loadingOlder: boolean;
-  pageSize: number;
   view: KanbanCommentsView;
   /** Bumped by every first-page fetch: an answer that arrives after a newer one is dropped. */
   loadId: number;
@@ -700,7 +701,7 @@ function commentKey(projectDir: string, cardId: string): string {
 }
 
 function commentsHaveMore(entry: CommentEntry): boolean {
-  return entry.comments.length < entry.total && entry.pageSize >= KANBAN_COMMENT_PAGE_LIMIT;
+  return entry.comments.length < entry.total;
 }
 
 /** Rebuilds the view only when it changed: `useSyncExternalStore` needs a stable snapshot. */
@@ -740,18 +741,29 @@ async function fetchComments(projectDir: string, cardId: string, before: string 
   try {
     const cursor = before === null ? "" : `&before=${encodeURIComponent(before)}`;
     const body = await requestJson(
-      `${KANBAN_URL}/comments?cwd=${encodeURIComponent(projectDir)}&cardId=${encodeURIComponent(cardId)}${cursor}`,
+      `${KANBAN_URL}/comments?cwd=${encodeURIComponent(projectDir)}&cardId=${encodeURIComponent(cardId)}&limit=${KANBAN_COMMENT_PAGE_LIMIT}${cursor}`,
     );
     if (loadId !== entry.loadId) return;
     const page = Array.isArray(body.comments) ? (body.comments as KanbanComment[]) : EMPTY_COMMENTS;
     if (before === null) {
-      const known = new Set(page.map((comment) => comment.id));
-      const older = entry.comments.filter((comment) => !known.has(comment.id));
-      entry.comments = older.length === 0 ? page : [...older, ...page];
+      const boundary = page[0];
+      let keptOlder = EMPTY_COMMENTS;
+      if (boundary && entry.olderComments.length > 0) {
+        if (entry.firstPage.some((comment) => comment.id === boundary.id)) {
+          keptOlder = entry.olderComments;
+        } else {
+          const boundaryIndex = entry.olderComments.findIndex((comment) => comment.id === boundary.id);
+          if (boundaryIndex !== -1) keptOlder = entry.olderComments.slice(0, boundaryIndex);
+        }
+      }
+      entry.firstPage = page;
+      entry.olderComments = keptOlder;
+      entry.comments = keptOlder.length === 0 ? page : [...keptOlder, ...page];
     } else {
-      entry.comments = [...page, ...entry.comments];
+      const older = page.length === 0 ? entry.olderComments : [...page, ...entry.olderComments];
+      entry.olderComments = older;
+      entry.comments = older.length === 0 ? entry.firstPage : [...older, ...entry.firstPage];
     }
-    entry.pageSize = page.length;
     entry.total = typeof body.total === "number" ? body.total : entry.comments.length;
     entry.revision = typeof body.revision === "number" ? body.revision : null;
     entry.status = "ready";
@@ -774,12 +786,13 @@ function commentEntryFor(projectDir: string, cardId: string): CommentEntry {
   if (!entry) {
     const created: CommentEntry = {
       comments: EMPTY_COMMENTS,
+      firstPage: EMPTY_COMMENTS,
+      olderComments: EMPTY_COMMENTS,
       total: 0,
       revision: null,
       status: "loading",
       error: null,
       loadingOlder: false,
-      pageSize: 0,
       view: LOADING_COMMENTS,
       loadId: 0,
       loadOlder: () => {
@@ -889,12 +902,13 @@ const EMPTY_ACTIVITY: KanbanActivity[] = [];
 
 interface ActivityEntry {
   activity: KanbanActivity[];
+  firstPage: KanbanActivity[];
+  olderActivity: KanbanActivity[];
   total: number;
   revision: number | null;
   status: KanbanActivityStatus;
   error: string | null;
   loadingOlder: boolean;
-  pageSize: number;
   view: KanbanActivityView;
   /** Bumped by every first-page fetch: an answer that arrives after a newer one is dropped. */
   loadId: number;
@@ -916,7 +930,7 @@ function activityKey(projectDir: string, cardId: string): string {
 }
 
 function activityHasMore(entry: ActivityEntry): boolean {
-  return entry.activity.length < entry.total && entry.pageSize >= KANBAN_ACTIVITY_PAGE_LIMIT;
+  return entry.activity.length < entry.total;
 }
 
 /** The stable view `useSyncExternalStore` needs: a new one only when something it shows changed. */
@@ -961,20 +975,29 @@ async function fetchActivity(key: string, projectDir: string, cardId: string, be
   try {
     const cursor = before === null ? "" : `&before=${encodeURIComponent(before)}`;
     const body = await requestJson(
-      `${KANBAN_URL}/activity?cwd=${encodeURIComponent(projectDir)}&cardId=${encodeURIComponent(cardId)}${cursor}`,
+      `${KANBAN_URL}/activity?cwd=${encodeURIComponent(projectDir)}&cardId=${encodeURIComponent(cardId)}&limit=${KANBAN_ACTIVITY_PAGE_LIMIT}${cursor}`,
     );
     if (loadId !== entry.loadId) return;
     const page = Array.isArray(body.activity) ? (body.activity as KanbanActivity[]) : EMPTY_ACTIVITY;
     if (before === null) {
-      // Rows this tab loaded earlier are older than the newest page's first row,
-      // so they keep their place in front of it.
-      const known = new Set(page.map((event) => event.id));
-      const older = entry.activity.filter((event) => !known.has(event.id));
-      entry.activity = older.length === 0 ? page : [...older, ...page];
+      const boundary = page[0];
+      let keptOlder = EMPTY_ACTIVITY;
+      if (boundary && entry.olderActivity.length > 0) {
+        if (entry.firstPage.some((event) => event.id === boundary.id)) {
+          keptOlder = entry.olderActivity;
+        } else {
+          const boundaryIndex = entry.olderActivity.findIndex((event) => event.id === boundary.id);
+          if (boundaryIndex !== -1) keptOlder = entry.olderActivity.slice(0, boundaryIndex);
+        }
+      }
+      entry.firstPage = page;
+      entry.olderActivity = keptOlder;
+      entry.activity = keptOlder.length === 0 ? page : [...keptOlder, ...page];
     } else {
-      entry.activity = [...page, ...entry.activity];
+      const older = page.length === 0 ? entry.olderActivity : [...page, ...entry.olderActivity];
+      entry.olderActivity = older;
+      entry.activity = older.length === 0 ? entry.firstPage : [...older, ...entry.firstPage];
     }
-    entry.pageSize = page.length;
     entry.total = typeof body.total === "number" ? body.total : entry.activity.length;
     entry.revision = typeof body.revision === "number" ? body.revision : null;
     entry.status = "ready";
@@ -997,12 +1020,13 @@ function activityEntryFor(projectDir: string, cardId: string): ActivityEntry {
   if (!entry) {
     const created: ActivityEntry = {
       activity: EMPTY_ACTIVITY,
+      firstPage: EMPTY_ACTIVITY,
+      olderActivity: EMPTY_ACTIVITY,
       total: 0,
       revision: null,
       status: "loading",
       error: null,
       loadingOlder: false,
-      pageSize: 0,
       view: {
         activity: EMPTY_ACTIVITY,
         total: 0,

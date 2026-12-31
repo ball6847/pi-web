@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { KANBAN_ACTIVITY_PAGE_LIMIT, type KanbanActivityResponse, type KanbanFailure, type KanbanFailureCode } from "@/lib/kanban-types";
+import { KANBAN_ACTIVITY_PAGE_LIMIT, KANBAN_ACTIVITY_PAGE_MAX, type KanbanActivityResponse, type KanbanFailure, type KanbanFailureCode } from "@/lib/kanban-types";
 import { readKanbanCoreCardActivity } from "@/lib/kanban-core-board";
 import { validateKanbanCwd } from "@/lib/kanban-cwd";
 import { isApiRequestAllowed } from "@/lib/request-security";
@@ -56,14 +56,14 @@ export async function GET(req: Request) {
   if (rawLimit !== null) {
     if (!/^\d+$/.test(rawLimit)) {
       return NextResponse.json(
-        { error: `limit must be an integer from 1 to ${KANBAN_ACTIVITY_PAGE_LIMIT}`, code: "invalid-request" },
+        { error: `limit must be an integer from 1 to ${KANBAN_ACTIVITY_PAGE_MAX}`, code: "invalid-request" },
         { status: 400 },
       );
     }
     limit = Number(rawLimit);
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > KANBAN_ACTIVITY_PAGE_LIMIT) {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > KANBAN_ACTIVITY_PAGE_MAX) {
       return NextResponse.json(
-        { error: `limit must be an integer from 1 to ${KANBAN_ACTIVITY_PAGE_LIMIT}`, code: "invalid-request" },
+        { error: `limit must be an integer from 1 to ${KANBAN_ACTIVITY_PAGE_MAX}`, code: "invalid-request" },
         { status: 400 },
       );
     }

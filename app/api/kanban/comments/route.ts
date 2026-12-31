@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { readKanbanCoreCardComments } from "@/lib/kanban-core-board";
-import { KANBAN_COMMENT_PAGE_LIMIT } from "@/lib/kanban-tool-limits";
+import { KANBAN_COMMENT_PAGE_LIMIT, KANBAN_COMMENT_PAGE_MAX } from "@/lib/kanban-tool-limits";
 import type { KanbanCommentsResponse, KanbanFailure, KanbanFailureCode } from "@/lib/kanban-types";
 import { validateKanbanCwd } from "@/lib/kanban-cwd";
 import { isApiRequestAllowed } from "@/lib/request-security";
@@ -58,14 +58,14 @@ export async function GET(req: Request) {
   if (rawLimit !== null) {
     if (!/^\d+$/.test(rawLimit)) {
       return NextResponse.json(
-        { error: `limit must be an integer from 1 to ${KANBAN_COMMENT_PAGE_LIMIT}`, code: "invalid-request" },
+        { error: `limit must be an integer from 1 to ${KANBAN_COMMENT_PAGE_MAX}`, code: "invalid-request" },
         { status: 400 },
       );
     }
     limit = Number(rawLimit);
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > KANBAN_COMMENT_PAGE_LIMIT) {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > KANBAN_COMMENT_PAGE_MAX) {
       return NextResponse.json(
-        { error: `limit must be an integer from 1 to ${KANBAN_COMMENT_PAGE_LIMIT}`, code: "invalid-request" },
+        { error: `limit must be an integer from 1 to ${KANBAN_COMMENT_PAGE_MAX}`, code: "invalid-request" },
         { status: 400 },
       );
     }

@@ -170,6 +170,10 @@ test("GET defaults the comment page limit and rejects invalid limit or before", 
 
   const defaulted = await getComments(f.project);
   assert.equal(defaulted.status, 200);
+  assert.equal(f.requests.at(-1).path, `/boards/${BOARD_ID}/cards/card-1/comments?limit=20`);
+
+  const maxed = await getComments(f.project, "&limit=100");
+  assert.equal(maxed.status, 200);
   assert.equal(f.requests.at(-1).path, `/boards/${BOARD_ID}/cards/card-1/comments?limit=100`);
 
   const requestsBefore = f.requests.length;
