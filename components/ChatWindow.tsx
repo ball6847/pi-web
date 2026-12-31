@@ -26,7 +26,7 @@ import {
 import type { DroppedItem } from "@/lib/file-upload-client";
 import { attachFilesToChat, dropIntoChat, type ChatDropTarget } from "@/lib/chat-drop";
 import type { SessionReferenceTarget } from "@/lib/session-reference-target";
-import { MessageView } from "./MessageView";
+import { MessageView, type OpenSubagent } from "./MessageView";
 import { MarkdownBody } from "./MarkdownBody";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
 import { getUserMessageDraftImages, getUserMessageText } from "@/lib/composer-images";
@@ -137,7 +137,7 @@ interface Props {
   onOpenFile?: (filePath: string, target?: FileLinkTarget) => void;
   /** Files dropped onto the chat were written into the working directory. */
   onFilesUploaded?: () => void;
-  onOpenSubagentChat?: (sessionId: string) => void;
+  onOpenSubagent?: OpenSubagent;
   quoteSelectionEnabled?: boolean;
   initialPrompt?: string;
   onInitialPromptConsumed?: () => void;
@@ -373,7 +373,7 @@ const noop = () => {};
 
 // memo(): the page re-renders for its sidebar and toolbar, which leave the chat's props alone.
 export const ChatWindow = memo(ChatWindowView);
-function ChatWindowView({ session, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, projectKey, newSessionContextBar, initialNewSessionChoices, onNewSessionChoicesChange, onAgentEnd, onSessionEnded, onToolEnd, onAttentionNeeded, onSessionCreated, onSessionForked, onMissingFolderLinked, panel = false, mobileMinimapOpen = false, onMobileMinimapClose, onSideSession, modelsRefreshKey, chatInputRef, onToolbarFeed, onLongLivedUiFeed, onSessionStatsPanelOpen, onOpenSettings, onOpenFile, onFilesUploaded, onOpenSubagentChat, quoteSelectionEnabled = false, initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = () => {}, unlockAudio, holdAudio, kanbanStrip, newSessionKanbanPick }: Props) {
+function ChatWindowView({ session, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, projectKey, newSessionContextBar, initialNewSessionChoices, onNewSessionChoicesChange, onAgentEnd, onSessionEnded, onToolEnd, onAttentionNeeded, onSessionCreated, onSessionForked, onMissingFolderLinked, panel = false, mobileMinimapOpen = false, onMobileMinimapClose, onSideSession, modelsRefreshKey, chatInputRef, onToolbarFeed, onLongLivedUiFeed, onSessionStatsPanelOpen, onOpenSettings, onOpenFile, onFilesUploaded, onOpenSubagent, quoteSelectionEnabled = false, initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = () => {}, unlockAudio, holdAudio, kanbanStrip, newSessionKanbanPick }: Props) {
   const { t } = useI18n();
   const isMobile = useIsMobile();
   const completionNotificationsEnabled = !isHiddenRelation(session?.relation);
@@ -1001,13 +1001,13 @@ function ChatWindowView({ session, searchTarget, onSearchTargetHandled, initialS
   const onEditContent = sessionBusy ? undefined : handleEditContent;
   const searchEntryId = pendingSearchScroll?.entryId;
   const transcriptContext = useMemo<TranscriptContext>(() => ({
-    modelNames, cwd: rowsCwd, sessionId: rowsSessionId, onOpenFile, onOpenSubagentChat,
+    modelNames, cwd: rowsCwd, sessionId: rowsSessionId, onOpenFile, onOpenSubagent,
     onFork, forkingEntryId, liveUserEntryIds, onEditContent, onCancelEdit: cancelEdit, editEntryId,
     searchEntryId, searchBlock,
     sideHasInherited: sideHistory.hasInherited, sideExpanded: !sideHistory.collapsed, onToggleSide: toggleSideContext,
     rowElements,
   }), [
-    modelNames, rowsCwd, rowsSessionId, onOpenFile, onOpenSubagentChat,
+    modelNames, rowsCwd, rowsSessionId, onOpenFile, onOpenSubagent,
     onFork, forkingEntryId, liveUserEntryIds, onEditContent, cancelEdit, editEntryId,
     searchEntryId, searchBlock,
     sideHistory.hasInherited, sideHistory.collapsed, toggleSideContext, rowElements,
@@ -1384,7 +1384,7 @@ function ChatWindowView({ session, searchTarget, onSearchTargetHandled, initialS
             <RowsAboveAnchor from={olderRowsLanding || rowsFrom} container={scrollContainerRef} rows={transcriptRowsRef} />
             <TurnScrollAnchor scroll={transcriptScroll} live={openTail} streaming={isStreaming && hasStreamingContent} />
             {isStreaming && hasStreamingContent && (
-              <StreamingReply store={streamingStore} onCommit={updatePromptAnchor} toolResults={toolResultsMap} modelNames={modelNames} cwd={messageCwd} sessionId={rowsSessionId} onOpenFile={onOpenFile} onOpenSubagentChat={onOpenSubagentChat} />
+              <StreamingReply store={streamingStore} onCommit={updatePromptAnchor} toolResults={toolResultsMap} modelNames={modelNames} cwd={messageCwd} sessionId={rowsSessionId} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} />
             )}
 
             {(agentRunning || isCompacting) && !hasStreamingContent && (agentPhase || isCompacting) && (
@@ -1411,7 +1411,7 @@ function ChatWindowView({ session, searchTarget, onSearchTargetHandled, initialS
                   timestamp: pendingBash.startedAt,
                 } as BashExecutionMessage}
                 sessionId={session?.id ?? sessionIdRef.current ?? undefined}
-                onOpenSubagentChat={onOpenSubagentChat}
+                onOpenSubagent={onOpenSubagent}
               />
             )}
             {pendingBash?.liveOutput && !pendingBash.result && (
@@ -1580,7 +1580,7 @@ function ChatWindowView({ session, searchTarget, onSearchTargetHandled, initialS
 }
 
 // The reply being streamed: the one part of the chat a chunk re-renders.
-const StreamingReply = memo(function StreamingReply({ store, onCommit, toolResults, modelNames, cwd, sessionId, onOpenFile, onOpenSubagentChat }: {
+const StreamingReply = memo(function StreamingReply({ store, onCommit, toolResults, modelNames, cwd, sessionId, onOpenFile, onOpenSubagent }: {
   store: StreamingStore;
   /** Runs after each chunk is in the DOM. */
   onCommit: () => void;
@@ -1589,12 +1589,12 @@ const StreamingReply = memo(function StreamingReply({ store, onCommit, toolResul
   cwd?: string;
   sessionId?: string;
   onOpenFile?: (filePath: string, target?: FileLinkTarget) => void;
-  onOpenSubagentChat?: (sessionId: string) => void;
+  onOpenSubagent?: OpenSubagent;
 }) {
   const message = useStreamingSelector(store, selectStreamingMessage);
   useLayoutEffect(onCommit, [message, onCommit]);
   if (!message) return null;
-  return <MessageView key={streamRateKey(message)} message={message} toolResults={toolResults} isStreaming modelNames={modelNames} cwd={cwd} sessionId={sessionId} onOpenFile={onOpenFile} onOpenSubagentChat={onOpenSubagentChat} />;
+  return <MessageView key={streamRateKey(message)} message={message} toolResults={toolResults} isStreaming modelNames={modelNames} cwd={cwd} sessionId={sessionId} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} />;
 });
 
 // A one-line notice is exactly as tall as its entrance animation pins it, and

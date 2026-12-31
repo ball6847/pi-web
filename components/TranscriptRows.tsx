@@ -2,7 +2,7 @@
 
 import { Fragment, memo, useLayoutEffect, useMemo, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { EntryLabelMark } from "@/components/EntryLabel";
-import { haveSameRelevantToolEntries, MessageView } from "@/components/MessageView";
+import { haveSameRelevantToolEntries, MessageView, type OpenSubagent } from "@/components/MessageView";
 import { cacheMissSummaryText, TRANSCRIPT_NOTICE_WARNING_COLOR, TranscriptNoticeLines } from "@/components/TranscriptNotices";
 import { useFoldInPlace } from "@/hooks/useFoldInPlace";
 import { useI18n } from "@/hooks/useI18n";
@@ -156,7 +156,7 @@ export interface TranscriptContext {
   cwd?: string;
   sessionId?: string;
   onOpenFile?: (filePath: string, target?: FileLinkTarget) => void;
-  onOpenSubagentChat?: (sessionId: string) => void;
+  onOpenSubagent?: OpenSubagent;
   onFork?: (entryId: string, message: UserMessage) => void;
   forkingEntryId: string | null;
   /** Entry ids of user messages sent during the run, for their "New session" only (#1746). */
@@ -333,7 +333,7 @@ function renderRow(rows: RowsProps, idx: number, options: RowOptions = {}): Reac
       modelNames={context.modelNames}
       cwd={context.cwd}
       onOpenFile={context.onOpenFile}
-      onOpenSubagentChat={context.onOpenSubagentChat}
+      onOpenSubagent={context.onOpenSubagent}
       entryId={entryId}
       searchBlock={entryId === context.searchEntryId ? context.searchBlock : undefined}
       onFork={isUser ? context.onFork : undefined}
