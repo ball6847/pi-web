@@ -182,7 +182,6 @@ export const ruLocale: LocalePlugin = {
     "agents.scope.workspace": "рабочая область",
     "agents.scope.project": "проект",
     "agents.overridden": "Переопределено",
-    "subagent.openChat": "Open the sub-agent's chat",
     "subagent.openTab": "Показать работу субагента в боковой панели",
     "subagent.closeTab": "Закрыть панель субагента",
     "subagent.tabLabel": "Субагент {name}",

@@ -182,7 +182,6 @@ export const arLocale: LocalePlugin = {
     "agents.scope.workspace": "مساحة العمل",
     "agents.scope.project": "المشروع",
     "agents.overridden": "تم تجاوزه",
-    "subagent.openChat": "Open the sub-agent's chat",
     "subagent.openTab": "عرض عمل الـ Agent الفرعي في اللوحة الجانبية",
     "subagent.closeTab": "إغلاق اللوحة الجانبية للـ Agent الفرعي",
     "subagent.tabLabel": "Agent فرعي {name}",

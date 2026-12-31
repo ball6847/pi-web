@@ -11,7 +11,6 @@ import { usePrimaryModifier } from "@/hooks/usePrimaryModifier";
 import { useQuickOpen } from "@/hooks/useQuickOpen";
 import { QuickOpen } from "./QuickOpen";
 import { sessionDeepLink } from "@/lib/session-links";
-import { sessionDisplayTitle } from "@/lib/session-fork-name";
 import { OpenSessionContext } from "./open-session-context";
 import { SessionSidebar, type SelectSessionOptions, type SessionSidebarControl } from "./SessionSidebar";
 import { sessionRowTitle } from "./SessionTree";
@@ -1770,8 +1769,7 @@ export function AppShell() {
   }, []);
 
   // A subagent's or a side chat's tab in the right panel: the agent switcher's
-  // row button (and `/side`). The `Agent` card's link selects the child as the
-  // chat instead (`handleOpenSubagentChat`).
+  // row button, the `Agent` card's link and `/side`.
   // A terminal's + button: another shell in the same folder, in a tab of its own.
   const handleNewTerminal = useCallback((cwd: string) => {
     const tab = newTerminalTab(cwd);
@@ -1796,26 +1794,6 @@ export function AppShell() {
     setRightPanelOpen(true);
     if (isMobile) setSidebarOpen(false);
   }, [isMobile]);
-
-  // The `Agent` card's link to a child session: open that chat, the way the
-  // switcher's row does, rather than the read-only tab (which drops the child's
-  // own input and its live stream). Nothing is started here — selecting reads.
-  // A child missing from the catalogue (just persisted) is read by id and
-  // selected anyway; an unknown id changes nothing.
-  const handleOpenSubagentChat = useCallback((sessionId: string) => {
-    const known = sessionsWithSelection.find((session) => session.id === sessionId);
-    if (known) {
-      handleSelectSession(known);
-      return;
-    }
-    void fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, { cache: "no-store" })
-      .then((res) => (res.ok ? (res.json() as Promise<{ info?: SessionInfo }>) : null))
-      .then((data) => {
-        const info = data?.info;
-        if (info?.id === sessionId) handleSelectSession(info);
-      })
-      .catch(() => {});
-  }, [handleSelectSession, sessionsWithSelection]);
 
   // The agent switcher's side-panel button: opens a subagent's tab, or closes
   // it when the open panel already has it (the panel closes with its last tab).
@@ -3988,7 +3966,7 @@ export function AppShell() {
               onOpenSettings={openSettingsSection}
               onOpenFile={handleOpenLinkedFile}
               onFilesUploaded={handleExplorerRefresh}
-              onOpenSubagentChat={handleOpenSubagentChat}
+              onOpenSubagent={handleViewSubagent}
               quoteSelectionEnabled={quoteSelectionEnabled}
               soundEnabled={soundEnabled}
               onSoundToggle={onSoundToggle}
@@ -4247,10 +4225,7 @@ export function AppShell() {
               modelsRefreshKey={modelsRefreshKey}
               quoteSelectionEnabled={quoteSelectionEnabled}
               onOpenFile={handleOpenLinkedFile}
-              onOpenSubagentChat={(sessionId) => {
-                const child = sessionsWithSelection.find((session) => session.id === sessionId);
-                handleOpenSubagentTab(sessionId, child ? sessionDisplayTitle(child) : sessionId);
-              }}
+              onOpenSubagent={handleViewSubagent}
               onSessionForked={(newSessionId, session) => {
                 if (isMobile) setRightPanelOpen(false);
                 handleSessionForked(newSessionId, session);

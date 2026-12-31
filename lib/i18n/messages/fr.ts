@@ -182,7 +182,6 @@ export const frLocale: LocalePlugin = {
     "agents.scope.workspace": "espace de travail",
     "agents.scope.project": "projet",
     "agents.overridden": "Remplacé",
-    "subagent.openChat": "Ouvrir la discussion du sous-agent",
     "subagent.openTab": "Voir le travail du sub-agent dans le panneau latéral",
     "subagent.closeTab": "Fermer le panneau latéral du sub-agent",
     "subagent.tabLabel": "Sub-agent {name}",

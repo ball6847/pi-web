@@ -182,7 +182,6 @@ export const koLocale: LocalePlugin = {
     "agents.scope.workspace": "워크스페이스",
     "agents.scope.project": "프로젝트",
     "agents.overridden": "오버라이드됨",
-    "subagent.openChat": "Open the sub-agent's chat",
     "subagent.openTab": "사이드 패널에서 서브 에이전트 작업 보기",
     "subagent.closeTab": "서브 에이전트 사이드 패널 닫기",
     "subagent.tabLabel": "서브 에이전트 {name}",
