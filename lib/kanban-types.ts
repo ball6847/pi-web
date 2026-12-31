@@ -297,12 +297,24 @@ export const KANBAN_ACTION_NAMES: readonly KanbanActionName[] = [
   "set-notice",
 ];
 
+/** How the path resolved to its board: explicit binding, git remote, or nothing. */
+export type KanbanBoardSourceMode = "bound" | "auto" | "none";
+
+export interface KanbanBoardSource {
+  mode: KanbanBoardSourceMode;
+  boardId?: string;
+  cardPrefix?: string;
+  remoteUrl?: string | null;
+}
+
 /** The route's answer to a read and to every successful mutation. */
 export interface KanbanBoardResponse {
   board: KanbanBoard;
   revision: number;
   /** The real id of the card created by add-card / create-card-for-session. */
   createdCardId?: string;
+  /** The resolved board identity and whether it came from an explicit path binding or git remote. */
+  boardSource?: KanbanBoardSource;
 }
 
 export type KanbanFailureCode =
@@ -319,9 +331,13 @@ export interface KanbanFailure {
   ok: false;
   code: KanbanFailureCode;
   error: string;
+  /** Present on board read failures that still know the path has no board (no git remote). */
+  boardSource?: KanbanBoardSource;
 }
 
-export type KanbanBoardResult = { ok: true; board: KanbanBoard; revision: number; createdCardId?: string } | KanbanFailure;
+export type KanbanBoardResult =
+  | { ok: true; board: KanbanBoard; revision: number; createdCardId?: string; boardSource?: KanbanBoardSource }
+  | KanbanFailure;
 
 export interface KanbanBindingState {
   boardId: string | null;
@@ -351,5 +367,5 @@ export interface KanbanBindingResponse {
  * a second link.
  */
 export type KanbanAttachOutcome =
-  | { ok: true; board: KanbanBoard; revision: number }
+  | { ok: true; board: KanbanBoard; revision: number; boardSource?: KanbanBoardSource }
   | { ok: false; error: string; code?: string };

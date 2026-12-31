@@ -10,8 +10,12 @@ import {
   type KanbanCoreLaneOverview,
 } from "./kanban-core-client";
 import { resolveKanbanCoreDeviceId } from "./kanban-core-device";
-import { createKanbanCoreProjectResolver, type KanbanCoreProjectResolver } from "./kanban-core-project";
-import type { KanbanActivity, KanbanBoard, KanbanBoardNotice, KanbanBoardResult, KanbanCard, KanbanComment, KanbanFailure, KanbanFailureCode, KanbanLane } from "./kanban-types";
+import {
+  createKanbanCoreProjectResolver,
+  type KanbanCoreBoardResolution,
+  type KanbanCoreProjectResolver,
+} from "./kanban-core-project";
+import type { KanbanActivity, KanbanBoard, KanbanBoardNotice, KanbanBoardResult, KanbanBoardSource, KanbanCard, KanbanComment, KanbanFailure, KanbanFailureCode, KanbanLane } from "./kanban-types";
 import { defaultCardPrefix, defaultLanes } from "./kanban-types";
 import { resolveProject } from "./worktree";
 
@@ -187,10 +191,22 @@ function nextCardNumber(cards: KanbanCard[]): number {
   return Math.max(...cards.map((card) => card.number)) + 1;
 }
 
+function boardSourceFromResolution(resolved: KanbanCoreBoardResolution, cardPrefix: string): KanbanBoardSource {
+  if (resolved.source === "bound") {
+    return { mode: "bound", boardId: resolved.boardId, cardPrefix, remoteUrl: null };
+  }
+  return { mode: "auto", boardId: resolved.boardId, cardPrefix, remoteUrl: resolved.remoteUrl };
+}
+
+function emptyBoardSource(): KanbanBoardSource {
+  return { mode: "none", remoteUrl: null };
+}
+
 function assembleBoard(
   projectDir: string,
   overview: KanbanCoreBoardOverview,
   cards: KanbanCard[],
+  boardSource: KanbanBoardSource,
 ): KanbanBoardResult {
   const notice = noticeFromOverview(overview);
   return {
@@ -205,6 +221,7 @@ function assembleBoard(
       ...(notice ? { notice } : {}),
     },
     revision: overview.revision,
+    boardSource,
   };
 }
 
@@ -221,9 +238,10 @@ export async function readKanbanCoreBoard(
     if (!resolved.ok) {
       if (resolved.code === "board-not-found" && !options.creating) {
         const projectDir = (await resolveProject(cwd)).projectRoot;
-        return { ok: true, board: emptyBoard(projectDir), revision: 0 };
+        return { ok: true, board: emptyBoard(projectDir), revision: 0, boardSource: emptyBoardSource() };
       }
-      return failureFromCore(resolved, runtime.apiKey);
+      const failure = failureFromCore(resolved, runtime.apiKey);
+      return resolved.source === "none" ? { ...failure, boardSource: emptyBoardSource() } : failure;
     }
     const boardId = resolved.data.boardId;
     const overview = await runtime.client.getBoard(boardId);
@@ -232,7 +250,7 @@ export async function readKanbanCoreBoard(
     if (!search.ok) return failureFromCore(search, runtime.apiKey);
     const cards = orderCardsByLanePosition(search.data.cards.map(cardFromSummary), overview.data.lanes);
     const projectDir = (await resolveProject(cwd)).projectRoot;
-    return assembleBoard(projectDir, overview.data, cards);
+    return assembleBoard(projectDir, overview.data, cards, boardSourceFromResolution(resolved.data, overview.data.cardPrefix));
   } catch (error) {
     return internalFailure(error, runtime.apiKey);
   }

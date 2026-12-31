@@ -29,6 +29,7 @@ import {
   type KanbanBindingResponse,
   type KanbanBoard,
   type KanbanBoardResponse,
+  type KanbanBoardSource,
   type KanbanCard,
   type KanbanActivity,
   type KanbanComment,
@@ -60,9 +61,21 @@ export interface KanbanBoardStatusView {
 // ---------------------------------------------------------------------------
 
 class KanbanRequestError extends Error {
-  constructor(message: string, readonly code?: string) {
+  constructor(message: string, readonly code?: string, readonly boardSource?: KanbanBoardSource) {
     super(message);
   }
+}
+
+function parseBoardSource(value: unknown): KanbanBoardSource | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  if (raw.mode !== "bound" && raw.mode !== "auto" && raw.mode !== "none") return undefined;
+  return {
+    mode: raw.mode,
+    ...(typeof raw.boardId === "string" && raw.boardId ? { boardId: raw.boardId } : {}),
+    ...(typeof raw.cardPrefix === "string" && raw.cardPrefix ? { cardPrefix: raw.cardPrefix } : {}),
+    ...(typeof raw.remoteUrl === "string" ? { remoteUrl: raw.remoteUrl } : raw.remoteUrl === null ? { remoteUrl: null } : {}),
+  };
 }
 
 async function requestJson(url: string, init?: RequestInit): Promise<Record<string, unknown>> {
@@ -78,6 +91,7 @@ async function requestJson(url: string, init?: RequestInit): Promise<Record<stri
     throw new KanbanRequestError(
       typeof body.error === "string" ? body.error : `HTTP ${response.status}`,
       typeof body.code === "string" ? body.code : undefined,
+      parseBoardSource(body.boardSource),
     );
   }
   return body;
@@ -90,7 +104,8 @@ async function requestBoard(url: string, init?: RequestInit): Promise<KanbanBoar
     throw new KanbanRequestError("Unexpected kanban response");
   }
   const createdCardId = typeof body.createdCardId === "string" && body.createdCardId ? body.createdCardId : undefined;
-  return { board, revision: body.revision, ...(createdCardId ? { createdCardId } : {}) };
+  const boardSource = parseBoardSource(body.boardSource);
+  return { board, revision: body.revision, ...(boardSource ? { boardSource } : {}), ...(createdCardId ? { createdCardId } : {}) };
 }
 
 async function requestRevision(cwd: string): Promise<number> {
@@ -142,6 +157,8 @@ interface Entry {
   serverBoard: KanbanBoard | null;
   /** `serverBoard` with `pending` applied: what components render. */
   board: KanbanBoard | null;
+  /** How the path resolved to its board (bound, automatic git remote, or none). */
+  boardSource: KanbanBoardSource | null;
   revision: number | null;
   pending: PendingWrite[];
   /** Writes that failed on a session that did not exist yet: `retry()` posts them again. */
@@ -183,6 +200,7 @@ function entryFor(key: string): Entry {
       key,
       serverBoard: null,
       board: null,
+      boardSource: null,
       revision: null,
       pending: [],
       retryable: [],
@@ -232,6 +250,10 @@ function adopt(entry: Entry, answer: KanbanBoardResponse): void {
   const same = entry.serverBoard !== null && JSON.stringify(entry.serverBoard) === JSON.stringify(answer.board);
   if (!same) entry.serverBoard = answer.board;
   entry.revision = answer.revision;
+  if (answer.boardSource !== undefined) {
+    const sameSource = entry.boardSource !== null && JSON.stringify(entry.boardSource) === JSON.stringify(answer.boardSource);
+    if (!sameSource) entry.boardSource = answer.boardSource;
+  }
 }
 
 /**
@@ -253,8 +275,16 @@ function fetchBoard(entry: Entry, report: boolean): Promise<void> {
       if (entry.errorSource === "load") clearError(entry);
       publish(entry);
     } catch (err) {
+      const source = err instanceof KanbanRequestError ? err.boardSource : undefined;
+      let sourceChanged = false;
+      if (source && (entry.boardSource === null || JSON.stringify(entry.boardSource) !== JSON.stringify(source))) {
+        entry.boardSource = source;
+        sourceChanged = true;
+      }
       if (report || !entry.serverBoard) {
         setError(entry, errorMessage(err), "load");
+        publish(entry);
+      } else if (sourceChanged) {
         publish(entry);
       }
     } finally {
@@ -463,6 +493,13 @@ export function useKanbanBoard(projectDir: string | null): KanbanBoard | null {
   return useSyncExternalStore(subscribe, getSnapshot, () => null);
 }
 
+/** How the path resolved to its board, reactive and updated with every board answer. */
+export function useKanbanBoardSource(projectDir: string | null): KanbanBoardSource | null {
+  useWatchBoard(projectDir, false);
+  const getSnapshot = useCallback(() => (projectDir ? entries.get(projectDir)?.boardSource ?? null : null), [projectDir]);
+  return useSyncExternalStore(subscribe, getSnapshot, () => null);
+}
+
 /** Whether the board is loading, shown, or failed — and `retry()` for the failed case. */
 export function useKanbanBoardStatus(projectDir: string | null): KanbanBoardStatusView {
   useWatchBoard(projectDir, true);
@@ -656,11 +693,11 @@ export function kanbanBoardSnapshot(projectDir: string): KanbanBoard | null {
  * prompt route *before* the first run) instead of posting the same link again:
  * the cache shows it at once, and the next poll sees the revision it already has.
  */
-export function kanbanAdoptServerBoard(projectDir: string, board: KanbanBoard, revision: number): void {
+export function kanbanAdoptServerBoard(projectDir: string, board: KanbanBoard, revision: number, boardSource?: KanbanBoardSource): void {
   const entry = entries.get(projectDir);
   if (!entry) return;
   entry.loadId += 1;
-  adopt(entry, { board, revision });
+  adopt(entry, { board, revision, ...(boardSource ? { boardSource } : {}) });
   clearError(entry);
   publish(entry);
 }

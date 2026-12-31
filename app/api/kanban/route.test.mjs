@@ -14,6 +14,7 @@ const { allowFileRoot } = await jiti.import("../../../lib/file-access.ts");
 const API_KEY = "secret-token";
 const REMOTE = "git@example.test:owner/repo.git";
 const BOARD_ID = "board-1";
+const NO_REMOTE_ERROR = "No git remote found for this project. kanban-core identifies boards by git remote URL; add a remote and retry.";
 const TRUSTED = { host: "localhost" };
 const UNTRUSTED = { host: "evil.example" };
 
@@ -173,6 +174,9 @@ function coreServer(state) {
     const url = new URL(request.path, "http://127.0.0.1");
     const segments = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
     if (request.method === "POST" && segments.length === 2 && segments[0] === "projects" && segments[1] === "resolve") {
+      if (state.resolveNotFound) {
+        return { status: 404, body: { ok: false, code: "board-not-found", error: "No board registered for this remote." } };
+      }
       return { status: 200, body: { ok: true, boardId: state.boardId } };
     }
     if (segments[0] !== "boards" || segments[1] !== state.boardId) {
@@ -297,6 +301,12 @@ test("GET reads the board and revision from kanban-core and keeps the request ga
   assert.equal(read.body.board.lanes.length, 3);
   assert.deepEqual(read.body.board.cards, []);
   assert.equal(read.body.revision, 1);
+  assert.deepEqual(read.body.boardSource, {
+    mode: "auto",
+    boardId: BOARD_ID,
+    cardPrefix: "PIW",
+    remoteUrl: REMOTE,
+  });
   assert.deepEqual(f.requests.map((request) => [request.method, request.url ?? request.path]), [
     ["POST", "/projects/resolve"],
     ["GET", `/boards/${BOARD_ID}`],
@@ -317,6 +327,50 @@ test("GET reads the board and revision from kanban-core and keeps the request ga
   const revOnly = await get(f.project, "&revOnly=1", UNTRUSTED);
   assert.equal(revOnly.status, 200);
   assert.deepEqual(revOnly.body, { revision: 1 });
+});
+
+test("GET reports a bound board's source and skips git remote resolution", async (t) => {
+  const f = await fixture(t);
+  fs.writeFileSync(join(f.agentDir, "kanban-bindings.json"), JSON.stringify({
+    version: 1,
+    projects: { [f.project]: { boardId: BOARD_ID } },
+  }));
+  const read = await get(f.project);
+  assert.equal(read.status, 200);
+  assert.deepEqual(read.body.boardSource, {
+    mode: "bound",
+    boardId: BOARD_ID,
+    cardPrefix: "PIW",
+    remoteUrl: null,
+  });
+  assert.equal(f.requests.some((request) => request.path === "/projects/resolve"), false);
+  assert.deepEqual(f.requests.map((request) => `${request.method} ${request.path}`), [
+    `GET /boards/${BOARD_ID}`,
+    `GET /boards/${BOARD_ID}`,
+    `GET /boards/${BOARD_ID}/cards?limit=50`,
+  ]);
+});
+
+test("GET reports none for an empty auto board and for a path without a git remote", async (t) => {
+  const f = await fixture(t);
+  f.state.resolveNotFound = true;
+  const empty = await get(f.project, "&create=0");
+  assert.equal(empty.status, 200);
+  assert.equal(empty.body.revision, 0);
+  assert.deepEqual(empty.body.boardSource, { mode: "none", remoteUrl: null });
+
+  const plain = join(f.root, "plain");
+  fs.mkdirSync(plain);
+  allowFileRoot(plain);
+  const requestsBefore = f.requests.length;
+  const noRemote = await get(plain);
+  assert.equal(noRemote.status, 400);
+  assert.deepEqual(noRemote.body, {
+    error: NO_REMOTE_ERROR,
+    code: "refused",
+    boardSource: { mode: "none", remoteUrl: null },
+  });
+  assert.equal(f.requests.length, requestsBefore);
 });
 
 test("GET and POST return 400 with the env message when kanban-core config is missing", async (t) => {
@@ -346,6 +400,12 @@ test("POST writes supported actions to kanban-core and rejects an unknown action
   assert.equal(created.body.board.cards[0].position, 0);
   assert.equal(created.body.createdCardId, created.body.board.cards[0].id, "the route names the card the backend actually created");
   assert.equal(created.body.createdCardId, f.state.cards[0].id);
+  assert.deepEqual(created.body.boardSource, {
+    mode: "auto",
+    boardId: BOARD_ID,
+    cardPrefix: "PIW",
+    remoteUrl: REMOTE,
+  });
   const createRequest = f.requests.find((request) => request.method === "POST" && request.path.startsWith(`/boards/${BOARD_ID}/cards`));
   assert.ok(createRequest);
   assert.equal(createRequest.body.title, "Route card");

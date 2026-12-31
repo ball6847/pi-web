@@ -16,11 +16,13 @@ import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security"
 // The project's kanban board, backed by kanban-core (`KANBAN_CORE_BASE_URL`,
 // `KANBAN_CORE_API_KEY`) and shared by every worktree of the repository.
 //
-// GET  ?cwd=<absolute project folder>           → { board, revision }; a board
+// GET  ?cwd=<absolute project folder>           → { board, revision, boardSource? }; a board
 //      never written is created with the default lanes (the one write a GET makes),
 //      importing the project's old `.pi/kanban.json` first, and cards whose
 //      session is gone are unlinked. With ?create=0 a missing board reads as
-//      empty (revision 0) and nothing is written or imported.
+//      empty (revision 0) and nothing is written or imported. `boardSource`
+//      carries the resolver's mode (bound, auto, none), board id, card prefix
+//      and git remote so the header chip needs no separate request.
 // GET  ?cwd=...&revOnly=1                       → { revision }, a pure stat: no
 //      parse, no write, no pruning (the client's poll).
 // POST { cwd, action, ...payload }              → { board, revision, createdCardId? }
@@ -69,7 +71,11 @@ function refusal(status: number, code: string, error: string) {
 }
 
 function failureResponse(failure: KanbanFailure) {
-  return refusal(STATUS[failure.code] ?? 500, failure.code, failure.error);
+  return NextResponse.json({
+    error: failure.error,
+    code: failure.code,
+    ...(failure.boardSource ? { boardSource: failure.boardSource } : {}),
+  }, { status: STATUS[failure.code] ?? 500 });
 }
 
 function boardResponse(result: KanbanBoardResult) {
@@ -77,6 +83,7 @@ function boardResponse(result: KanbanBoardResult) {
   return NextResponse.json({
     board: result.board,
     revision: result.revision,
+    ...(result.boardSource ? { boardSource: result.boardSource } : {}),
     ...(result.createdCardId ? { createdCardId: result.createdCardId } : {}),
   } satisfies KanbanBoardResponse);
 }

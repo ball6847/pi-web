@@ -1,6 +1,6 @@
 import { execFile } from "child_process";
 import { promisify } from "util";
-import type { createKanbanCoreClient, KanbanCoreResult } from "./kanban-core-client";
+import type { createKanbanCoreClient, KanbanCoreFailure, KanbanCoreResult } from "./kanban-core-client";
 import { errorMessage } from "./errors";
 import { lookupKanbanBinding } from "./kanban-bindings";
 
@@ -16,10 +16,20 @@ interface CacheEntry {
   expiresAt: number;
 }
 
+export interface KanbanCoreBoardResolution {
+  boardId: string;
+  remoteUrl: string | null;
+  source: "bound" | "git";
+}
+
+export type KanbanCoreBoardResolutionResult =
+  | { ok: true; data: KanbanCoreBoardResolution }
+  | (KanbanCoreFailure & { source?: "none" });
+
 export interface KanbanCoreProjectResolver {
   resolveBoardId(remoteUrl: string): Promise<KanbanCoreResult<{ boardId: string }>>;
   ensureBoard(remoteUrl: string, options?: { cardPrefix?: string }): Promise<KanbanCoreResult<{ boardId: string }>>;
-  boardForCwd(cwd: string, options: { create: boolean }): Promise<KanbanCoreResult<{ boardId: string; remoteUrl: string | null }>>;
+  boardForCwd(cwd: string, options: { create: boolean }): Promise<KanbanCoreBoardResolutionResult>;
 }
 
 async function defaultRunGit(cwd: string, args: string[]): Promise<string> {
@@ -112,7 +122,7 @@ export function createKanbanCoreProjectResolver(
 
   async function verifyBoundBoard(
     boardId: string,
-  ): Promise<KanbanCoreResult<{ boardId: string; remoteUrl: string | null }>> {
+  ): Promise<KanbanCoreBoardResolutionResult> {
     const result = await client.getBoard(boardId);
     if (!result.ok) {
       return {
@@ -122,13 +132,13 @@ export function createKanbanCoreProjectResolver(
         ...(result.status === undefined ? {} : { status: result.status }),
       };
     }
-    return { ok: true, data: { boardId, remoteUrl: null } };
+    return { ok: true, data: { boardId, remoteUrl: null, source: "bound" } };
   }
 
   async function boardForCwd(
     cwd: string,
     options: { create: boolean },
-  ): Promise<KanbanCoreResult<{ boardId: string; remoteUrl: string | null }>> {
+  ): Promise<KanbanCoreBoardResolutionResult> {
     let binding;
     try {
       binding = await lookupKanbanBinding(cwd, deps.agentDir);
@@ -138,15 +148,15 @@ export function createKanbanCoreProjectResolver(
     if (binding) return verifyBoundBoard(binding.boardId);
 
     const remoteUrl = await readGitRemoteUrl(cwd, runGit);
-    if (!remoteUrl) return { ok: false, code: "refused", error: NO_REMOTE_ERROR };
+    if (!remoteUrl) return { ok: false, code: "refused", error: NO_REMOTE_ERROR, source: "none" };
     const resolved = await resolveBoardId(remoteUrl);
     if (resolved.ok) {
-      return { ok: true, data: { boardId: resolved.data.boardId, remoteUrl } };
+      return { ok: true, data: { boardId: resolved.data.boardId, remoteUrl, source: "git" } };
     }
     if (resolved.code !== "board-not-found" || !options.create) return resolved;
     const ensured = await ensureBoard(remoteUrl);
     if (!ensured.ok) return ensured;
-    return { ok: true, data: { boardId: ensured.data.boardId, remoteUrl } };
+    return { ok: true, data: { boardId: ensured.data.boardId, remoteUrl, source: "git" } };
   }
 
   return { resolveBoardId, ensureBoard, boardForCwd };

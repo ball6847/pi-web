@@ -1384,7 +1384,7 @@ export function AppShell() {
         // started, so the run's own board notice already named the card. Adopt
         // the board it answers with; posting the same link again would only
         // rewrite it.
-        kanbanAdoptServerBoard(dir, kanban.board, kanban.revision);
+        kanbanAdoptServerBoard(dir, kanban.board, kanban.revision, kanban.boardSource);
       } else if (kanban) {
         // The route answered with the board's refusal: the card was taken or
         // deleted while the composer waited, or the lane is gone. The strip says

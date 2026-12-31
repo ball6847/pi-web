@@ -41,7 +41,12 @@ async function attachPickedCard(cwd: string, sessionId: string, title: string, p
   try {
     const attached = await attachKanbanCoreSessionCard(cwd, { sessionId, sessionTitle: title }, pick);
     return attached.ok
-      ? { ok: true, board: attached.board, revision: attached.revision }
+      ? {
+        ok: true,
+        board: attached.board,
+        revision: attached.revision,
+        ...(attached.boardSource ? { boardSource: attached.boardSource } : {}),
+      }
       : { ok: false, error: attached.error, code: attached.code };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
