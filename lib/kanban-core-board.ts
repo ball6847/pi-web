@@ -2,6 +2,7 @@ import { missingKanbanCoreConfigFailure, readKanbanCoreConfig, type KanbanCoreCo
 import {
   createKanbanCoreClient,
   type KanbanCoreActivityLine,
+  type KanbanCoreAttachment,
   type KanbanCoreBoardOverview,
   type KanbanCoreCard,
   type KanbanCoreCardSummary,
@@ -15,7 +16,7 @@ import {
   type KanbanCoreBoardResolution,
   type KanbanCoreProjectResolver,
 } from "./kanban-core-project";
-import type { KanbanActivity, KanbanBoard, KanbanBoardNotice, KanbanBoardResult, KanbanBoardSource, KanbanCard, KanbanComment, KanbanFailure, KanbanFailureCode, KanbanLane } from "./kanban-types";
+import type { KanbanActivity, KanbanAttachment, KanbanBoard, KanbanBoardNotice, KanbanBoardResult, KanbanBoardSource, KanbanCard, KanbanComment, KanbanFailure, KanbanFailureCode, KanbanLane } from "./kanban-types";
 import { defaultCardPrefix, defaultLanes } from "./kanban-types";
 import { resolveProject } from "./worktree";
 
@@ -149,6 +150,16 @@ function cardFromCore(card: KanbanCoreCard): KanbanCard {
   };
 }
 
+function attachmentFromCore(attachment: KanbanCoreAttachment): KanbanAttachment {
+  return {
+    id: attachment.id,
+    boardId: attachment.boardId,
+    contentType: attachment.contentType,
+    size: attachment.size,
+    url: attachment.url,
+  };
+}
+
 function commentFromCore(comment: KanbanCoreComment): KanbanComment {
   return {
     id: comment.id,
@@ -158,6 +169,9 @@ function commentFromCore(comment: KanbanCoreComment): KanbanComment {
     sessionTitle: comment.sessionTitle,
     body: comment.body,
     createdAt: comment.createdAt,
+    attachments: Array.isArray(comment.attachments)
+      ? comment.attachments.map(attachmentFromCore)
+      : [],
   };
 }
 
