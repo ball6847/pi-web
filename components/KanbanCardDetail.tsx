@@ -78,6 +78,11 @@ function relativeTime(timestamp: number, now = Date.now()): string {
   return RELATIVE.format(Math.round(seconds / 31_536_000), "year");
 }
 
+/** A zero timestamp means the backend has not supplied one yet; never render it as a date. */
+function hasTimestamp(timestamp: number): boolean {
+  return Number.isFinite(timestamp) && timestamp > 0;
+}
+
 /**
  * The backlog's session line. A card there cannot hold a session, so the row is
  * one action and its consequence: "Start session → Todo" (the arrow says what
@@ -219,9 +224,11 @@ function CommentEntry({
               : who}
           </span>
         )}
-        <span style={{ fontSize: 10.5, color: "var(--text-dim)", flexShrink: 0 }}>
-          {relativeTime(comment.createdAt)}
-        </span>
+        {hasTimestamp(comment.createdAt) && (
+          <span style={{ fontSize: 10.5, color: "var(--text-dim)", flexShrink: 0 }}>
+            {relativeTime(comment.createdAt)}
+          </span>
+        )}
       </div>
       <div style={{ fontSize: 12, lineHeight: 1.5, color: "var(--text)" }}>
         {/* A note is typed, not typeset: every line ending stays a line, as
@@ -342,7 +349,7 @@ function ActivityRow({ event, showTime }: { event: KanbanActivity; showTime: boo
         ) : null}
       </span>
       <span style={{ fontSize: 10, color: "var(--text-dim)", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", flexShrink: 0 }}>
-        {showTime ? relativeTime(event.createdAt) : ""}
+        {showTime && hasTimestamp(event.createdAt) ? relativeTime(event.createdAt) : ""}
       </span>
     </li>
   );
@@ -764,7 +771,7 @@ export function KanbanCardDetail(props: KanbanCardDetailProps) {
               {backlog.moveLabel}
             </span>
           )}
-          {card && (
+          {card && hasTimestamp(card.updatedAt) && (
             <span style={{ fontSize: 10.5, color: "var(--text-dim)", marginLeft: "auto" }}>
               {t("kanban.detailUpdated", { time: relativeTime(card.updatedAt) })}
             </span>

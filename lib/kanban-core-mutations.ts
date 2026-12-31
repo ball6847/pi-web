@@ -191,15 +191,23 @@ async function applyCoreMutation(
       return result.ok ? { ok: true, createdCardId: result.data.card.id } : failureFromCore(result, runtime.apiKey);
     }
     case "edit-card": {
+      const device = await resolveDeviceId(deps, runtime.apiKey);
+      if (!device.ok) return device;
       const body: KanbanCoreUpdateCardRequest = {
         ...(action.title === undefined ? {} : { title: action.title }),
         ...(action.description === undefined ? {} : { description: action.description }),
+        deviceId: device.deviceId,
       };
       const result = await runtime.client.updateCard(boardId, action.cardId, body);
       return result.ok ? { ok: true } : failureFromCore(result, runtime.apiKey);
     }
     case "move-card": {
-      const result = await runtime.client.updateCard(boardId, action.cardId, { laneId: action.laneId });
+      const device = await resolveDeviceId(deps, runtime.apiKey);
+      if (!device.ok) return device;
+      const result = await runtime.client.updateCard(boardId, action.cardId, {
+        laneId: action.laneId,
+        deviceId: device.deviceId,
+      });
       return result.ok ? { ok: true } : failureFromCore(result, runtime.apiKey);
     }
     case "advance-card": {
@@ -211,7 +219,12 @@ async function applyCoreMutation(
       const index = lanes.findIndex((lane) => lane.id === read.data.card.laneId);
       const next = index >= 0 ? lanes[index + 1] : undefined;
       if (!next) return { ok: false, code: "refused", error: ADVANCE_REFUSED_ERROR };
-      const result = await runtime.client.updateCard(boardId, action.cardId, { laneId: next.id });
+      const device = await resolveDeviceId(deps, runtime.apiKey);
+      if (!device.ok) return device;
+      const result = await runtime.client.updateCard(boardId, action.cardId, {
+        laneId: next.id,
+        deviceId: device.deviceId,
+      });
       return result.ok ? { ok: true } : failureFromCore(result, runtime.apiKey);
     }
     case "link-session": {

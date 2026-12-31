@@ -138,6 +138,14 @@ function sessionPicker(view) {
 function lanePicker(view) {
   return all(view.result, (node) => node.type === "button" && node.props["data-kanban-detail-lane"] === true)[0] ?? null;
 }
+function updatedLabel(view) {
+  return all(
+    view.result,
+    (node) => node.type === "span"
+      && typeof node.props.children?.[0] === "string"
+      && node.props.children[0].startsWith("kanban.detailUpdated"),
+  )[0] ?? null;
+}
 function menu(view) {
   return all(view.result, (node) => node.type === "CardMenu")[0] ?? null;
 }
@@ -371,6 +379,17 @@ test("a browser note stays plain You with no session link and no delete control"
   assert.equal(sessionLink(view), null);
   assert.ok(all(view.result, (node) => node.type === "span" && node.props.children?.[0] === "kanban.detailCommentYou")[0]);
   assert.equal(all(view.result, (node) => node.type === "button" && node.props.title === "kanban.detailCommentDelete").length, 0, "comment delete is hidden");
+});
+
+test("the detail tab omits the Updated line until the card has a real timestamp", (t) => {
+  const ui = setup();
+  t.after(() => ui.cleanup());
+
+  const undated = ui.render(boardOf([card("lane-todo", { createdAt: 0, updatedAt: 0 })]));
+  assert.equal(updatedLabel(undated), null, "a zero timestamp is not rendered as decades ago");
+
+  const dated = ui.render(boardOf([card("lane-todo", { updatedAt: Date.now() - 60_000 })]));
+  assert.equal(updatedLabel(dated)?.props.children[0].startsWith("kanban.detailUpdated"), true);
 });
 
 test("the detail tab hides card delete and paged activity controls", (t) => {
