@@ -1706,26 +1706,27 @@ export function ConfigLaneRow({
   );
 }
 
-function BoardNotice({ error, onRetry }: { error: string; onRetry(): void }) {
+export function BoardNotice({ error, onRetry }: { error?: string; onRetry(): void }) {
   const { t } = useI18n();
+  const message = error?.trim() || t("kanban.loadFailed");
   return (
     <div
       role="alert"
-      title={error}
+      title={message}
       style={{
         flexShrink: 0,
         display: "flex",
         alignItems: "center",
         gap: 8,
         minHeight: 30,
-        padding: "0 12px",
+        padding: "6px 12px",
         fontSize: 11.5,
         color: "var(--danger)",
         background: "color-mix(in srgb, var(--danger) 8%, var(--bg))",
         borderBottom: "1px solid color-mix(in srgb, var(--danger) 30%, var(--border))",
       }}
     >
-      <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t("kanban.loadFailed")}</span>
+      <span style={{ flex: 1, minWidth: 0, lineHeight: 1.5, overflowWrap: "anywhere" }}>{message}</span>
       <button
         type="button"
         onClick={onRetry}

@@ -42,7 +42,7 @@ export const KANBAN_NOTICE_TEMPLATE_MAX = 1200;
  * The reminder's turn ceiling: 0 is off, and past this the notice is once a
  * session that a user can better tune with the template itself.
  */
-export const KANBAN_REMINDER_TURNS_MAX = 100;
+export const KANBAN_REMINDER_TURNS_MAX = 50;
 
 /**
  * Code points one comment may hold — the route's write cap and the agent tool's
