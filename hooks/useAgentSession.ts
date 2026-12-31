@@ -22,16 +22,20 @@ import { normalizeToolCalls } from "@/lib/normalize";
 import { AgentCommandError, agentStatusUrl, EXTENSION_REPORTED_CODE, isPromptRejectedError, sendAgentCommand, sendAgentCommandResponse } from "@/lib/agent-client";
 import { createSideChat, SIDE_REFUSAL_MESSAGES } from "@/lib/side-chat-client";
 import { missingCwdFromBody } from "@/lib/missing-cwd";
-import { forkFailureMessage } from "@/lib/sidebar-actions";
+import { copyFailureMessage, linkFolderFailureMessage } from "@/lib/sidebar-actions";
 import {
   deleteSessionViewSnapshot,
   getSessionViewSnapshot,
+  runningWindowTooWide,
   setSessionViewSnapshot,
   snapshotCoversLoadedEntries,
+  type SessionViewSnapshot,
 } from "@/lib/session-view-cache";
-import { sessionViewReadUrl, snapshotOfSessionRead } from "@/lib/session-view-prefetch";
-import { fromLoadedStart, VISIBLE_PAGE_SIZE } from "@/lib/chat-lazy-load";
+import { sessionViewFlight, sessionViewReadUrl, snapshotOfSessionRead } from "@/lib/session-view-prefetch";
+import { fromLoadedStart, HISTORY_PAGE_SIZE } from "@/lib/chat-lazy-load";
 import type { EntryLabels } from "@/lib/entry-labels";
+import { getUserMessageDraftImages, getUserMessageText, restoreHistoryUploads } from "@/lib/composer-images";
+import { skillExpansionToCommand } from "@/lib/slash-display";
 import { clearDraft, getDraft, holdStoredDraft, parkedNewSessionDraftKey, rekeyDraft, restoreDraftSubmission, setDraft, type ChatDraft } from "@/lib/draft-store";
 import { getPreferredToolPreset, setPreferredToolPreset } from "@/lib/tool-preset-preference";
 import { getPreferredCustomAgent, setPreferredCustomAgent } from "@/lib/session-agent-preference";
@@ -54,6 +58,7 @@ import { createIdleMessageReads, entriesAfter } from "@/lib/idle-message-read";
 import { withImageUrls } from "@/lib/live-images";
 import { isBlankUserMessage, isHiddenCustomMessage } from "@/lib/message-display";
 import type { DebugClientSession } from "@/lib/debug-types";
+import { runNotice } from "@/lib/notification-reply";
 import { peekPageId } from "@/lib/page-debug";
 import type { Translate } from "@/lib/i18n/types";
 import { isNestedToolExecutionEvent, isSystemMessageEvent, toolResultFromExecutionEnd } from "@/lib/agent-event-wire";
@@ -98,6 +103,30 @@ export interface SessionData {
   wrapperRebuilt?: boolean;
 }
 
+/** The answer to a read that named the revision on screen (`known`), while the session is still at it. */
+type UnchangedSessionRead = Pick<SessionData, "sessionId" | "filePath" | "leafId" | "toolNames" | "snapshotRevision"> & { unchanged: true };
+
+function sessionDataOfSnapshot(sid: string, cached: SessionViewSnapshot): SessionData {
+  return {
+    sessionId: sid,
+    filePath: "",
+    totalActiveMs: cached.totalActiveMs ?? 0,
+    tree: cached.summaryTree as SessionData["tree"],
+    leafId: cached.leafId,
+    ...(cached.labels ? { labels: cached.labels } : {}),
+    context: {
+      messages: cached.messages,
+      entryIds: cached.entryIds,
+      oldestEntryId: cached.oldestEntryId,
+      hasMore: cached.hasMore,
+      turnsBefore: cached.turnsBefore,
+      thinkingLevel: cached.thinkingLevel,
+      model: cached.model,
+    },
+    stats: cached.stats as SessionData["stats"],
+  };
+}
+
 interface CompactCommandResult {
   tokensBefore?: number;
   estimatedTokensAfter?: number;
@@ -123,6 +152,7 @@ type AgentStateResponse = {
   extensionWidgets?: ExtensionWidgetItem[];
   extensionFooter?: string[] | null;
   extensionHeader?: string[] | null;
+  editorSuggestion?: string | null;
   queuedMessages?: { steering?: string[]; followUp?: string[] } | null;
   agent?: SessionAgentState | null;
 };
@@ -202,6 +232,8 @@ export interface AgentEndInfo {
   aborted: boolean;
   /** The run ended on an error (a refused key, a quota, retries used up): announced as such. */
   failed?: boolean;
+  /** How the run's answer begins (runNotice()), for the notification. */
+  reply?: string;
   /**
    * Subagents of this session are still at work and will report back with a run of their own:
    * the task is not done yet, so nothing to announce either (#1434).
@@ -232,6 +264,7 @@ export interface UseAgentSessionOptions {
   onSessionCreated?: (session: SessionInfo, sourceDraftKey: string, kanban?: KanbanAttachOutcome) => void;
   /** A fork to open. `session` is its row when it may belong to another project (a fork into another folder). */
   onSessionForked?: (newSessionId: string, session?: SessionInfo) => void;
+  onMissingFolderLinked?: () => void;
   /** `/side`: a side chat was forked from this session; open its tab. The
    *  prompt argument, if any, seeds the new chat's composer. */
   onSideSession?: (session: SessionInfo, prompt: string | null) => void;
@@ -294,10 +327,11 @@ function delay(ms: number): Promise<void> {
 }
 
 /** How the run behind a `prompt_done` or `agent_settled` ended, as the wrapper marked it. */
-function agentEndInfo(event: { aborted?: boolean; failed?: true; subagentsActive?: true }): AgentEndInfo {
+function agentEndInfo(event: { aborted?: boolean; failed?: true; reply?: string; subagentsActive?: true }): AgentEndInfo {
   return {
     aborted: event.aborted === true,
     ...(event.failed === true ? { failed: true } : {}),
+    ...(event.reply ? { reply: event.reply } : {}),
     ...(event.subagentsActive === true ? { subagentsActive: true } : {}),
   };
 }
@@ -327,6 +361,8 @@ export interface AttachedImage {
   previewUrl: string;
 }
 
+type SubmittedImage = Pick<AttachedImage, "data" | "mimeType">;
+
 /**
  * A normal send whose prompt request failed without the server's refusal (#1432):
  * what to give back should the server turn out never to have got it.
@@ -335,7 +371,7 @@ type UnconfirmedSend = {
   runId: number;
   sid: string;
   message: string;
-  images?: AttachedImage[];
+  images?: SubmittedImage[];
   draftKey: string | undefined;
   /** A fresh composer's: the cwd's parked draft, which the next fresh composer there takes back. */
   parkedDraftKey: string | null;
@@ -363,7 +399,8 @@ type LoadedAgentState = { running: boolean; state?: AgentStateResponse };
 /**
  * What a session read came to: its history `loaded` (with the state read, when asked for and
  * answered), the session `missing` (404), `stale` (the hook moved to another session while it
- * ran), or an `error`. A caller that acts on a read having happened checks `loaded`.
+ * ran, or a newer read landed first), or an `error`. A caller that acts on a read having happened
+ * checks `loaded`.
  */
 type SessionLoad =
   | { status: "loaded"; agentState: LoadedAgentState | null }
@@ -371,7 +408,7 @@ type SessionLoad =
 
 export function useAgentSession(opts: UseAgentSessionOptions) {
   const {
-    session, newSessionCwd, newSessionDraftKey, newSessionKanbanPick, onAgentEnd, onSessionEnded, onToolEnd, onAttentionNeeded, onSessionCreated, onSessionForked, onSideSession,
+    session, newSessionCwd, newSessionDraftKey, newSessionKanbanPick, onAgentEnd, onSessionEnded, onToolEnd, onAttentionNeeded, onSessionCreated, onSessionForked, onMissingFolderLinked, onSideSession,
     modelsRefreshKey, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsPanelOpen,
     onOpenSettings, onDebugSnapshotReaderChange, onPromptSent, onStreamOutput, isReadingHistory,
   } = opts;
@@ -435,9 +472,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const sessionIdRef = useRef<string | null>(session?.id ?? null);
   const {
     openExtensionUiCount, awaitsAnswer, extensionDialog, waitingExtensionDialogCount, waitingCustomUis, longLivedCustomUis,
-    extensionStatuses, extensionWidgets, extensionFooter, extensionHeader, webCardWaits, webCardFallbacks, webCardsRevision,
+    extensionStatuses, extensionWidgets, extensionFooter, extensionHeader, editorSuggestion, webCardWaits, webCardFallbacks, webCardsRevision,
     handleExtensionUiRequest, removeExtensionDialog, extensionUiConnected, dropExtensionUiRequests, applyExtensionDisplays,
-    sendExtensionCustomInput, resizeExtensionCustomUi, resizeExtensionFooter, answerWebCard, messageWebCard, fallBackWebCard,
+    sendExtensionCustomInput, resizeExtensionCustomUi, resizeExtensionFooter, dismissEditorSuggestion, answerWebCard, messageWebCard, fallBackWebCard,
   } = useExtensionUi({ sessionIdRef, addNotice, onAttentionNeeded, chatInputRef: opts.chatInputRef });
   // The id commands go to, as state: a fresh composer's session has one before the page's
   // `session` does (its first prompt may still be out, held by a command's custom UI).
@@ -488,6 +525,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // Reads started up to this one predate a run's end (invalidateSessionReads()).
   const readsBeforeRunEndRef = useRef(0);
   const lastReadContextRef = useRef<{ sid: string; seq: number; messages: AgentMessage[]; entryIds: string[] } | null>(null);
+  const lastReadStateRef = useRef<{ sid: string; seq: number } | null>(null);
   const markPromptLanded = useCallback(() => {
     landedPromptRunIdRef.current = promptRunIdRef.current;
     if (unconfirmedSendRef.current?.runId === promptRunIdRef.current) unconfirmedSendRef.current = null;
@@ -577,7 +615,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   };
   const readAfterReattachRef = useRef<(sid: string) => void>(() => {});
   const {
-    ensureEventsConnected, maintainEventsConnected, closeEvents,
+    ensureEventsConnected, maintainEventsConnected, closeEvents, showReconnectNotice,
     cancelEventStreamGrace, scheduleEventStreamClose, withSessionStartStream, readAgain,
   } = useSessionEventStream({
     selectedSessionId: session?.id,
@@ -798,9 +836,46 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     let messagesLoaded = false;
     let answered = false;
     const readSeq = ++sessionReadSeqRef.current;
+    // The forced mount read can finish after a reconnect's. Only a newer read that landed
+    // supersedes it, not one pending or failed. History and state apart: most reads ask for no
+    // state, and one of those landing first must not cost the chat the state only this one reads.
+    const superseded = (landed: { sid: string; seq: number } | null) => landed?.sid === sid && landed.seq > readSeq;
     // pi writes a `!` result held during a run before the run settles: a read
     // started once the run is over has it, and the card that showed it goes.
     const afterRun = !agentRunningRef.current;
+    const readState = async (): Promise<SessionLoad> => {
+      if (!includeState) return { status: "loaded", agentState: null };
+
+      try {
+        const runId = promptRunIdRef.current;
+        const usageRequestId = ++contextUsageRequestIdRef.current;
+        const stateRes = await fetch(`/api/sessions/${encodeURIComponent(sid)}/state`);
+        if (!stateRes.ok) throw new Error(`HTTP ${stateRes.status}`);
+        const agentState = await stateRes.json() as LoadedAgentState;
+        if (sessionIdRef.current !== sid) return { status: "stale" };
+        // Taken before the run's end, it would show that run as still going.
+        if (readSeq <= readsBeforeRunEndRef.current) return await rereadAfterRunEnd(sid, false, includeState);
+        if (superseded(lastReadStateRef.current)) return { status: "stale" };
+        lastReadStateRef.current = { sid, seq: readSeq };
+
+        const liveState = agentState.state;
+        syncLiveModel(liveState);
+        if (liveState) {
+          applyLiveUsage(liveState, sid, runId, usageRequestId);
+          if (liveState.agent !== undefined) setSessionAgentState(liveState.agent);
+          if (liveState.systemPrompt !== undefined) setSystemPrompt(liveState.systemPrompt ?? null);
+          applyExtensionDisplays(liveState);
+          if (liveState.queuedMessages !== undefined) setQueuedMessages(normalizeQueuedMessages(liveState.queuedMessages));
+          if (liveState.autoCompactionEnabled !== undefined) setAutoCompactionEnabled(liveState.autoCompactionEnabled ?? true);
+        } else if (!agentState.running) {
+          setQueuedMessages({ steering: [], followUp: [] });
+        }
+        return { status: "loaded", agentState };
+      } catch (e) {
+        console.error("Failed to load agent state:", e);
+        return { status: "loaded", agentState: null };
+      }
+    };
     try {
       if (showLoading) setLoading(true);
       // For a reader up in the history the read goes below what is loaded (fromLoadedStart()), so it
@@ -809,8 +884,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       const added = isReadingHistoryRef.current?.()
         ? messagesRef.current.slice(entryIdsRef.current.length).filter(({ role }) => role === "user" || role === "assistant").length
         : 0;
-      const res = await fetch(sessionViewReadUrl(sid, options?.force, added ? VISIBLE_PAGE_SIZE + added : undefined));
+      // The view on screen came from the cache a moment ago: the read then only has to say so.
+      const onScreen = options?.force && !added && messagesRef.current.length === entryIdsRef.current.length ? getSessionViewSnapshot(sid) : null;
+      const known = onScreen && shownRevisionRef.current?.sid === sid && shownRevisionRef.current.revision === onScreen.revision ? onScreen : null;
+      const res = await fetch(sessionViewReadUrl(sid, options?.force, added ? HISTORY_PAGE_SIZE + added : undefined, known?.revision));
       if (res.status === 404) {
+        if (superseded(lastReadContextRef.current)) return { status: "stale" };
         if (showLoading) {
           setData(null);
           setActiveLeafId(null);
@@ -830,15 +909,22 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         answered = res.status <= 500;
         throw new Error(`HTTP ${res.status}`);
       }
-      const d = await res.json() as SessionData;
+      const read = await res.json() as SessionData | UnchangedSessionRead;
+      const { unchanged, ...rest } = read as UnchangedSessionRead;
+      const d: SessionData = known && unchanged
+        ? { ...sessionDataOfSnapshot(sid, known), treeFormat: "summary", ...rest }
+        : read as SessionData;
       answered = true;
       if (sessionIdRef.current !== sid) return { status: "stale" };
       // A run ended while this read was out: its snapshot lacks the run's last
       // messages, so read again rather than show it.
       if (readSeq <= readsBeforeRunEndRef.current) return await rereadAfterRunEnd(sid, showLoading, includeState);
-      if ((lastReadContextRef.current?.seq ?? 0) < readSeq) {
-        lastReadContextRef.current = { sid, seq: readSeq, messages: d.context.messages, entryIds: d.context.entryIds ?? [] };
+      if (d.wrapperRebuilt) {
+        closeEvents("rebuilt");
+        maintainEventsConnected(sid);
       }
+      if (superseded(lastReadContextRef.current)) return await readState();
+      lastReadContextRef.current = { sid, seq: readSeq, messages: d.context.messages, entryIds: d.context.entryIds ?? [] };
       // Freshness check: when the window on screen has the disk's revision,
       // keep any history the user already paged in instead of collapsing back
       // to the fresh 50-entry window. The state hooks then only need the
@@ -915,44 +1001,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       setError(null);
       const readSnapshot = preserveLoaded ? null : snapshotOfSessionRead(sid, view);
       if (readSnapshot) setSessionViewSnapshot(readSnapshot);
-      if (d.wrapperRebuilt) {
-        closeEvents("rebuilt");
-        maintainEventsConnected(sid);
-      }
-
       messagesLoaded = true;
       if (afterRun && readSeq > deferredBashReadSeqRef.current) setPendingBash((pending) => (pending?.result ? null : pending));
-      if (showLoading) setLoading(false);
-      if (!includeState) return { status: "loaded", agentState: null };
-
-      try {
-        const runId = promptRunIdRef.current;
-        const usageRequestId = ++contextUsageRequestIdRef.current;
-        const stateRes = await fetch(`/api/sessions/${encodeURIComponent(sid)}/state`);
-        if (!stateRes.ok) throw new Error(`HTTP ${stateRes.status}`);
-        const agentState = await stateRes.json() as LoadedAgentState;
-        if (sessionIdRef.current !== sid) return { status: "stale" };
-        // Taken before the run's end, it would show that run as still going.
-        if (readSeq <= readsBeforeRunEndRef.current) return await rereadAfterRunEnd(sid, false, includeState);
-
-        const liveState = agentState.state;
-        syncLiveModel(liveState);
-        if (liveState) {
-          applyLiveUsage(liveState, sid, runId, usageRequestId);
-          if (liveState.agent !== undefined) setSessionAgentState(liveState.agent);
-          if (liveState.systemPrompt !== undefined) setSystemPrompt(liveState.systemPrompt ?? null);
-          applyExtensionDisplays(liveState);
-          if (liveState.queuedMessages !== undefined) setQueuedMessages(normalizeQueuedMessages(liveState.queuedMessages));
-          if (liveState.autoCompactionEnabled !== undefined) setAutoCompactionEnabled(liveState.autoCompactionEnabled ?? true);
-        } else if (!agentState.running) {
-          setQueuedMessages({ steering: [], followUp: [] });
-        }
-        return { status: "loaded", agentState };
-      } catch (e) {
-        console.error("Failed to load agent state:", e);
-        return { status: "loaded", agentState: null };
-      }
+      // A reconnect can supply the first usable history while the mount is still waiting.
+      setLoading(false);
+      return await readState();
     } catch (e) {
+      if (superseded(lastReadContextRef.current)) return { status: "stale" };
       // No answer (a page back before the network, a server restarting) says nothing about the
       // session: the chat on screen stays, and is read again once the server can be reached. The
       // error takes the chat's place only if Pi Web did answer, or while nothing is shown yet.
@@ -1380,10 +1435,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       optimisticUserMessageKeyRef.current = null;
       optimisticUserMessageRef.current = null;
       const wasRunning = settleUiStage();
+      // The end came by no event: the reply just read says what the server's notification does.
+      const end: AgentEndInfo = { aborted: false, ...runNotice(messagesRef.current.at(-1)) };
       if (promptWasPending) {
-        notifyPromptStage(runId);
+        notifyPromptStage(runId, end);
       } else if (agentWasActive && wasRunning) {
-        onAgentEnd?.({ aborted: false });
+        onAgentEnd?.(end);
       }
       if (sid) scheduleEventStreamClose(sid);
     }
@@ -1995,6 +2052,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       case "extension_footer":
         applyExtensionDisplays({ extensionFooter: event.lines });
         break;
+      case "extension_editor_suggestion":
+        applyExtensionDisplays({ editorSuggestion: event.text });
+        break;
+      case "extension_displays":
+        applyExtensionDisplays(event);
+        break;
       case "extension_header":
         applyExtensionDisplays({ extensionHeader: event.lines });
         break;
@@ -2008,7 +2071,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, [addNotice, applyExtensionDisplays, applyLiveUsage, cancelEventStreamGrace, closeEvents, dispatch, extensionUiConnected, handleExtensionUiRequest, loadSession, markPromptLanded, notifyPromptStage, onAgentEnd, onSessionEnded, onSessionForked, onToolEnd, opts.chatInputRef, onStreamOutput, refreshContextUsage, removeExtensionDialog, scheduleEventStreamClose, settleUiStage, syncLiveModel]);
   handleAgentEventRef.current = handleAgentEvent;
 
-  const handleSend = useCallback(async (message: string, images?: AttachedImage[]) => {
+  /** `branchFrom`: the user entry this prompt replaces, on a branch of its own. */
+  const handleSend = useCallback(async (message: string, images?: SubmittedImage[], branchFrom = editEntryId) => {
     const trimmedMessage = message.trim();
     if (!trimmedMessage && !images?.length) return;
     const isBashCommand = !images?.length && trimmedMessage.startsWith("!");
@@ -2019,13 +2083,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       restoreSubmission(message, images, composerDraftKey);
       return;
     }
-    if (editEntryId) {
+    if (branchFrom) {
       // Navigate and prompt are two RPCs: a prompt rejected after navigating
       // keeps the new leaf until the server can apply both atomically.
-      const entryId = editEntryId;
       setEdit(null);
-      if (!(await handleNavigateRef.current?.(entryId))) {
-        setEdit(entryId);
+      if (!(await handleNavigateRef.current?.(branchFrom))) {
+        setEdit(branchFrom);
         restoreSubmission(message, images, composerDraftKey);
         return;
       }
@@ -2200,6 +2263,31 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [isNew, newSessionCwd, newSessionModel, newSessionKanbanPick, session, ensureNewSession, ensureEventsConnected, promoteNewSession, waitForPromptSettlement, addNotice, releaseUnconfirmedSend, cancelEventStreamGrace, closeEvents, composerDraftKey, dispatch, reconcileAgentState, restoreSubmission, editEntryId, setEdit, translate, setPendingModel, onPromptSent]);
 
+  const retryingRef = useRef(false);
+  /** Sends the last user message again as it was: "Edit from here" and Send in one step (#2466). */
+  const handleRetry = useCallback(async () => {
+    const index = messagesRef.current.findLastIndex((message) => message.role === "user");
+    const message = messagesRef.current[index];
+    const entryId = entryIdsRef.current[index];
+    if (message?.role !== "user" || !entryId || retryingRef.current) return;
+    retryingRef.current = true;
+    try {
+      let restored: UserMessage;
+      try {
+        restored = await restoreHistoryUploads(message, new AbortController().signal);
+      } catch {
+        addNotice({ type: "error", message: translate("files.imageLoadFailed") });
+        return;
+      }
+      // Another session, a run or a newer message took the place meanwhile.
+      if (!sessionHookMountedRef.current || agentRunningRef.current || entryIdsRef.current[index] !== entryId) return;
+      const text = getUserMessageText(restored);
+      await handleSend(skillExpansionToCommand(text) ?? text, getUserMessageDraftImages(restored), entryId);
+    } finally {
+      retryingRef.current = false;
+    }
+  }, [addNotice, handleSend, translate]);
+
   const executeBash = useCallback(async (command: string, excludeFromContext: boolean) => {
     if (bashRunningRef.current) return;
     const inputText = `${excludeFromContext ? "!!" : "!"}${command}`;
@@ -2331,7 +2419,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       });
       const data = await res.json().catch(() => ({})) as { sessionId?: string; session?: SessionInfo; code?: string; error?: string };
       if (!res.ok || !data.sessionId || !data.session) {
-        const { key, params } = forkFailureMessage(data.code, data.error ?? `HTTP ${res.status}`);
+        const { key, params } = copyFailureMessage(data.code, data.error ?? `HTTP ${res.status}`);
         return translate(key, params);
       }
       const input = opts.chatInputRef?.current;
@@ -2340,11 +2428,39 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       onSessionForked?.(data.sessionId, data.session);
       return null;
     } catch (e) {
-      return translate("sidebar.forkFailed", { error: e instanceof Error ? e.message : String(e) });
+      return translate("sidebar.copyFailed", { error: e instanceof Error ? e.message : String(e) });
     }
   }, [onSessionForked, opts.chatInputRef, translate]);
   const canForkMissingCwd = Boolean(missingCwd) && !isNew && Boolean(session?.id)
     && session?.relation?.kind !== "subagent" && session?.relation?.kind !== "side";
+
+  /**
+   * The project was moved to `cwd`: its old path becomes a link there (POST
+   * /api/sessions/[id]/moved-folder), so every session of the project goes on
+   * under its own id (#2569). Resolves to an error to show, or null.
+   */
+  const linkMissingCwd = useCallback(async (cwd: string): Promise<string | null> => {
+    const sid = sessionIdRef.current;
+    if (!sid) return translate("sidebar.forkNotFound");
+    try {
+      const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}/moved-folder`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cwd }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({})) as { code?: string; error?: string; path?: string };
+        const { key, params } = linkFolderFailureMessage(data, `HTTP ${res.status}`);
+        return translate(key, params);
+      }
+      onMissingFolderLinked?.();
+      return null;
+    } catch (e) {
+      return translate("chat.cwdMissingLinkFailed", { error: e instanceof Error ? e.message : String(e) });
+    }
+  }, [onMissingFolderLinked, translate]);
+  // A removed worktree was not moved: only Fork is for it.
+  const canLinkMissingCwd = canForkMissingCwd && !session?.isWorktree;
 
   const handleNavigate = useCallback(async (entryId: string): Promise<boolean> => {
     if (bashRunningRef.current) return false;
@@ -2703,7 +2819,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         }
       }
       clearSlashCommands();
-      applyExtensionDisplays({ extensionStatuses: [], extensionWidgets: [], extensionFooter: null, extensionHeader: null });
+      applyExtensionDisplays({ extensionStatuses: [], extensionWidgets: [], extensionFooter: null, extensionHeader: null, editorSuggestion: null });
       const [state] = await Promise.all([
         sendAgentCommand<AgentStateResponse>(activeSessionId, { type: "get_state" }),
         loadTools(activeSessionId),
@@ -2852,31 +2968,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // settled history fields are restored — no streaming, queue, or run state —
   // and the background read below remains authoritative.
   const restoredFromCacheRef = useRef(false);
-  useLayoutEffect(() => {
+  const restoreCachedView = (cached: SessionViewSnapshot) => {
     if (!session) return;
-    sessionIdRef.current = session.id;
-    const cached = getSessionViewSnapshot(session.id);
-    if (!cached) return;
     restoredFromCacheRef.current = true;
     shownRevisionRef.current = { sid: session.id, revision: cached.revision };
-    setData({
-      sessionId: session.id,
-      filePath: "",
-      totalActiveMs: cached.totalActiveMs ?? 0,
-      tree: cached.summaryTree as SessionData["tree"],
-      leafId: cached.leafId,
-      ...(cached.labels ? { labels: cached.labels } : {}),
-      context: {
-        messages: cached.messages,
-        entryIds: cached.entryIds,
-        oldestEntryId: cached.oldestEntryId,
-        hasMore: cached.hasMore,
-        turnsBefore: cached.turnsBefore,
-        thinkingLevel: cached.thinkingLevel,
-        model: cached.model,
-      },
-      stats: cached.stats as SessionData["stats"],
-    });
+    setData(sessionDataOfSnapshot(session.id, cached));
     activeLeafIdRef.current = cached.leafId;
     messagesRef.current = cached.messages;
     entryIdsRef.current = cached.entryIds;
@@ -2891,21 +2987,43 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     setEarlierTurnCount(cached.turnsBefore);
     setError(null);
     setLoading(false);
+  };
+  useLayoutEffect(() => {
+    if (!session) return;
+    sessionIdRef.current = session.id;
+    const cached = getSessionViewSnapshot(session.id);
+    if (cached) restoreCachedView(cached);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Load session on mount
   useEffect(() => {
     sessionHookMountedRef.current = true;
+    let mounted = true;
     // Usage reads started before a remount are stale.
     contextUsageAppliedIdRef.current = contextUsageRequestIdRef.current;
     if (session) {
-      sessionIdRef.current = session.id;
-      loadSession(session.id, !restoredFromCacheRef.current, true, { force: true }).then((load) => {
-        applyLoadedAgentState(session.id, load.status === "loaded" ? load.agentState : null);
+      const sid = session.id;
+      sessionIdRef.current = sid;
+      const read = () => loadSession(sid, !restoredFromCacheRef.current, true, { force: true }).then((load) => {
+        applyLoadedAgentState(sid, load.status === "loaded" ? load.agentState : null);
       });
+      // A pick that stopped waiting for its prefetch (SELECT_WAIT_MS) leaves that read under way:
+      // its window shows when it lands, instead of downloading it again behind the forced read.
+      const flight = restoredFromCacheRef.current ? undefined : sessionViewFlight(sid);
+      if (flight) {
+        void flight.then(() => {
+          if (!mounted || sessionIdRef.current !== sid) return;
+          const landed = !restoredFromCacheRef.current && messagesRef.current.length === 0 ? getSessionViewSnapshot(sid) : null;
+          if (landed) restoreCachedView(landed);
+          void read();
+        });
+      } else {
+        void read();
+      }
     }
     return () => {
+      mounted = false;
       sessionHookMountedRef.current = false;
       const abandonedDraftKey = isNew ? newSessionDraftKey : null;
       if (abandonedDraftKey) {
@@ -2924,7 +3042,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         const existing = getSessionViewSnapshot(sid);
         const entryIds = entryIdsRef.current;
         const coverable = !existing || snapshotCoversLoadedEntries(existing, entryIds);
-        if (coverable) {
+        // Coming back to the end of a long run takes the prefetch of its last page instead
+        // (runningWindowTooWide()). A reader further up keeps the pages they were in.
+        const tooWide = agentRunningRef.current && !isReadingHistoryRef.current?.()
+          && runningWindowTooWide(messagesRef.current);
+        if (coverable && !tooWide) {
           setSessionViewSnapshot({
             sessionId: sid,
             revision: currentData.snapshotRevision,
@@ -3001,12 +3123,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   return {
     // State
     data, loading, error, activeLeafId, messages, activeToolResults, toolClocks, entryIds, messageKeys, liveUserEntryIds, historyCursor, hasEarlierMessages, earlierTurnCount, streamingStore,
-    agentRunning, modelNames, modelList, modelsListed, modelError, missingCwd, canForkMissingCwd, modelScopeWarnings, isModelScopeActive, allModelList, modelThinkingLevels, modelThinkingLevelMaps, newSessionModel, toolPreset, thinkingLevel,
+    agentRunning, modelNames, modelList, modelsListed, modelError, missingCwd, canForkMissingCwd, canLinkMissingCwd, showReconnectNotice, modelScopeWarnings, isModelScopeActive, allModelList, modelThinkingLevels, modelThinkingLevelMaps, newSessionModel, toolPreset, thinkingLevel,
     agentChoices: agents, selectedAgentId, activeAgentLabel, handleAgentChange,
     retryInfo, contextUsage, systemPrompt, forkingEntryId,
     isCompacting, compactError, compactResult, currentModel, displayModel, modelSwitching, sessionStats, autoCompactionEnabled,
     slashCommands, slashCommandsLoading, queuedMessages,
-    notices, awaitsAnswer, extensionDialog, waitingExtensionDialogCount, waitingCustomUis, longLivedCustomUis, extensionStatuses, extensionWidgets, extensionFooter, extensionHeader, respondToExtensionUi, sendExtensionCustomInput, resizeExtensionCustomUi, resizeExtensionFooter,
+    notices, awaitsAnswer, extensionDialog, waitingExtensionDialogCount, waitingCustomUis, longLivedCustomUis, extensionStatuses, extensionWidgets, extensionFooter, extensionHeader, editorSuggestion, respondToExtensionUi, sendExtensionCustomInput, resizeExtensionCustomUi, resizeExtensionFooter, dismissEditorSuggestion,
     webCardWaits, webCardFallbacks, webCardsRevision, answerWebCard, messageWebCard, fallBackWebCard, commandSessionId,
     isAutoModelSelection: isNew && newSessionModel === null,
     isAutoThinkingSelection: isNew && newSessionThinkingLevel === null,
@@ -3018,7 +3140,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     // Refs
     sessionIdRef, agentRunningRef,
     // Actions
-    handleSend, handleAbort, startSideChat, handleFork, forkIntoCwd, handleNavigate, handleModelChange,
+    handleSend, handleRetry, handleAbort, startSideChat, handleFork, forkIntoCwd, linkMissingCwd, handleNavigate, handleModelChange,
     handleCompact, handleSteer, handleFollowUp, handlePromptWithStreamingBehavior, handleAbortCompaction,
     dismissCompactError,
     handleRecallQueue,

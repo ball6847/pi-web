@@ -1,4 +1,4 @@
-import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { PiWebAgentEvent, ServerAgentEvent } from "./agent-events";
 import { getAgentDir, SessionManager, type AgentSessionEvent, type ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -29,6 +29,7 @@ import {
 } from "./session-reader";
 import { expandSessionReferences, resolveSessionReferenceForSend } from "./session-reference";
 import { computeLiveSessionTotalActiveMs } from "./session-timing";
+import { memoBySessionState } from "./session-entry-fold";
 import { getProjectTrustStatus } from "./project-trust";
 import { hasActiveSessionLivenessProvider } from "./session-liveness";
 import type { SlashCommandInfo } from "@earendil-works/pi-coding-agent";
@@ -46,7 +47,7 @@ import type { DebugMcpHost, DebugWrapperSnapshot } from "./debug-types";
 import { mcpPromptPreparation, type McpCommandCandidate } from "./mcp-command";
 import { isNestedToolExecutionEvent, liveToolExecutionEvent, parallelToolCallIds } from "./agent-event-wire";
 import { collectStartupIssues, extensionErrorMessage, limitStartupNotices, type StartupIssue } from "./startup-issues";
-import { collectLiveAssistantNotices, readNoticeSettings, shownNotices, withSessionPrices } from "./transcript-notices-server";
+import { collectLiveSessionNotices, readNoticeSettings, shownNotices } from "./transcript-notices-server";
 import { readSessionToolSelection } from "./session-tool-selection";
 import type { SessionAgentState } from "./session-agent-shared";
 import { isThinkingLevel } from "./thinking-levels";
@@ -54,6 +55,7 @@ import type { CustomUiInput } from "./custom-ui-input";
 import { ExtensionUiHost } from "./extension-ui-host";
 import { recordSessionClosed } from "./rpc-session-lifecycle";
 import { isRecord } from "./is-record";
+import { runNotice } from "./notification-reply";
 
 // AgentSessionWrapper: one pi AgentSession as pi-web runs it (commands, events,
 // extension UI, idle shutdown). lib/rpc-manager.ts keeps the registry of live
@@ -96,9 +98,9 @@ type RecalledPrompts = {
 };
 /**
  * `sessionName`: the live session's own title (its newest `session_info`), read without a disk scan.
- * `failed`: the run ended on an error (`lastRunFailed`).
+ * `failed`: the run ended on an error; `reply`: how its answer begins (`runNotice()`).
  */
-type AgentRunCompleteListener = (sessionId: string, sessionName: string | undefined, failed: boolean) => void;
+type AgentRunCompleteListener = (sessionId: string, sessionName: string | undefined, failed: boolean, reply?: string) => void;
 /** `message`: what the dialog asks, as pi's program status reports it; empty when it names nothing. */
 type AwaitingInputListener = (sessionId: string, sessionName: string | undefined, requestId: string, message: string) => void;
 
@@ -300,6 +302,7 @@ const COMMAND_RULES: Readonly<Record<string, CommandRule>> = {
   extension_ui_input: { readOnly: true },
   extension_ui_resize: { readOnly: true },
   extension_footer_resize: { readOnly: true },
+  dismiss_editor_suggestion: { readOnly: true },
   custom_ui_result: { readOnly: true },
   custom_ui_message: { readOnly: true },
   custom_ui_inputs: { readOnly: true },
@@ -398,6 +401,8 @@ interface ActiveToolEvents {
   update?: SdkEvent<"tool_execution_update">;
 }
 
+const contextUsageBySession = new WeakMap<object, { key: readonly unknown[]; value: ReturnType<AgentSessionLike["getContextUsage"]> }>();
+
 export class AgentSessionWrapper {
   // A Set, not an array: an SSE stream unsubscribes from inside emit() when it
   // closes on session_shutdown, and splicing an array mid-iteration made the
@@ -408,6 +413,8 @@ export class AgentSessionWrapper {
   private nestedToolCalls = new Map<string, NestedToolCall>();
   private completedToolEvents = new Map<string, SdkEvent<"tool_execution_end">>();
   private pendingParallelToolCalls = new Set<string>();
+  /** Where this wrapper's `!` commands spilled their output: pi holds one run beside a run until the run settles, while its card already links the file. */
+  private readonly bashOutputPaths = new Set<string>();
   /** Extension dialogs, custom UIs, widgets, statuses and web cards (`lib/extension-ui-host.ts`). */
   readonly ui: ExtensionUiHost;
   private pendingPromptCount = 0;
@@ -422,9 +429,9 @@ export class AgentSessionWrapper {
   private agentRunNeedsCompletion = false;
   // Whether the last run ended because it was stopped (pi 1.1's `agent_settled.aborted`), not finished.
   private lastRunAborted = false;
-  // Whether the last run ended on an error: its last reply's `stopReason`, as pi's program status
-  // reports it, so a reply a retry replaced does not count.
-  private lastRunFailed = false;
+  // The last run's last reply: whether it is an error is whether the run failed, as pi's program
+  // status reports it, so a reply a retry replaced does not count.
+  private lastRunReply: AgentMessage | null = null;
   private readonly manualCompactionWork = new Set<Promise<void>>();
   private readonly compactWithoutContinuation: AgentSessionLike["compact"] | undefined;
   private promptAdmissionTail: Promise<void> = Promise.resolve();
@@ -510,8 +517,10 @@ export class AgentSessionWrapper {
         return new Set(models.map((model) => model.provider)).size;
       },
       emit: (event) => this.emitPiWeb(event),
+      isWatched: () => this.listeners.size > 0,
       isAlive: () => this._alive,
       getAllTools: () => this.inner.getAllTools(),
+      extensionPaths: () => (this.inner.resourceLoader?.getExtensions?.()?.extensions ?? []).map(({ path }) => path),
       toolNameOfCall: (toolCallId) => {
         const toolName = (this.activeToolEvents.get(toolCallId)?.start as { toolName?: unknown } | undefined)?.toolName;
         return typeof toolName === "string" ? toolName : undefined;
@@ -611,6 +620,11 @@ export class AgentSessionWrapper {
 
   get isStreaming(): boolean {
     return this.inner.isStreaming;
+  }
+
+  /** Whether a `!` command run through this wrapper spilled its output to `filePath`. */
+  hasBashOutputPath(filePath: string): boolean {
+    return this.bashOutputPaths.has(filePath);
   }
 
   /**
@@ -796,9 +810,9 @@ export class AgentSessionWrapper {
       if (event.type === "agent_start") {
         this.agentRunNeedsCompletion = true;
         this.lastRunAborted = false;
-        this.lastRunFailed = false;
+        this.lastRunReply = null;
       }
-      if (event.type === "message_end" && event.message?.role === "assistant") this.lastRunFailed = event.message.stopReason === "error";
+      if (event.type === "message_end" && event.message?.role === "assistant") this.lastRunReply = event.message;
       if (event.type === "agent_settled") this.lastRunAborted = event.aborted === true;
       if (event.type === "agent_end") {
         invalidateSessionListCache();
@@ -824,7 +838,7 @@ export class AgentSessionWrapper {
         : event;
       this.emit(
         liveEvent.type === "message_end" ? this.withTranscriptNotices(liveEvent)
-          : liveEvent.type === "agent_settled" ? this.withSubagentsActive(this.withRunFailed(liveEvent))
+          : liveEvent.type === "agent_settled" ? this.withSubagentsActive(this.withRunNotice(liveEvent))
             : liveEvent,
       );
       if (event.type === "message_end") this.announceMessageEntry(event.message);
@@ -850,9 +864,9 @@ export class AgentSessionWrapper {
       && Array.isArray(content) && content.some((block) => isRecord(block) && block.type === "image");
     if (role !== "user" && !imageResult) return;
     queueMicrotask(() => {
-      const branch = this.inner.sessionManager.getBranch();
-      for (let i = branch.length - 1; i >= 0; i--) {
-        const entry = branch[i];
+      // From the leaf, where pi has just appended it: the whole branch is as long as the session.
+      const manager = this.inner.sessionManager;
+      for (let entry = manager.getLeafEntry(); entry; entry = entry.parentId ? manager.getEntry(entry.parentId) : undefined) {
         if (entry.type !== "message" || (entry as SessionMessageEntry).message !== message) continue;
         this.emitPiWeb(imageResult
           ? { type: "tool_result_entry", entryId: entry.id, toolCallId }
@@ -875,13 +889,7 @@ export class AgentSessionWrapper {
       const settings = readNoticeSettings(manager.getCwd());
       // The only two kinds a reply carries.
       if (!settings.cacheMisses && !settings.reasoningDrops) return event;
-      const entries = manager.getEntries();
-      const notices = shownNotices(collectLiveAssistantNotices(
-        entries,
-        manager.getBranch(),
-        message,
-        withSessionPrices(entries, this.inner.modelRuntime),
-      ), settings);
+      const notices = shownNotices(collectLiveSessionNotices(manager, message, this.inner.modelRuntime), settings);
       return notices.length > 0 ? { ...event, transcriptNotices: notices } : event;
     } catch (error) {
       console.warn("[pi-web] transcript notices failed:", error instanceof Error ? error.message : error);
@@ -943,7 +951,8 @@ export class AgentSessionWrapper {
     // after the last one is the end of the task (#1434).
     if (hasUnsettledSubagentRun(this.sessionId)) return;
     try {
-      this.onAgentRunComplete?.(this.sessionId, this.inner.sessionManager.getSessionName(), this.lastRunFailed);
+      const { failed = false, reply } = runNotice(this.lastRunReply);
+      this.onAgentRunComplete?.(this.sessionId, this.inner.sessionManager.getSessionName(), failed, reply);
     } catch (error) {
       console.error("[pi-web] completion listener failed:", error instanceof Error ? error.message : error);
     }
@@ -951,16 +960,16 @@ export class AgentSessionWrapper {
 
   /**
    * `prompt_done`, saying `aborted` when the prompt's run was stopped rather than finished, `failed`
-   * when it ended on an error, and `subagentsActive` while a subagent under this session can still
+   * when it ended on an error, else how its `reply` begins, and `subagentsActive` while a subagent under this session can still
    * start another run here.
    */
   private promptDoneEvent(): Extract<PiWebAgentEvent, { type: "prompt_done" }> {
-    return this.withSubagentsActive(this.withRunFailed({ type: "prompt_done", ...(this.lastRunAborted ? { aborted: true as const } : {}) }));
+    return this.withSubagentsActive(this.withRunNotice({ type: "prompt_done", ...(this.lastRunAborted ? { aborted: true as const } : {}) }));
   }
 
-  /** The end of a run that failed, for the page's notification; a stopped run is only stopped. */
-  private withRunFailed<E extends { type: "prompt_done" | "agent_settled" }>(event: E): E & { failed?: true } {
-    return this.lastRunFailed && !this.lastRunAborted ? { ...event, failed: true } : event;
+  /** The end of a run with what the page's notification says of it, as the push does; a stopped run is only stopped. */
+  private withRunNotice<E extends { type: "prompt_done" | "agent_settled" }>(event: E): E & { failed?: true; reply?: string } {
+    return this.lastRunAborted ? event : { ...event, ...runNotice(this.lastRunReply) };
   }
 
   /** The end of a run of this session's, marked when its subagents keep the task going: no chime yet. */
@@ -1548,9 +1557,9 @@ export class AgentSessionWrapper {
     cacheSessionPath(this.inner.sessionId, sessionFile);
   }
 
-  /** What an opening event stream sends right after `connected`: the footer and header there are now. */
-  extensionFrameEvents(): ServerAgentEvent[] {
-    return this.ui.extensionFrameEvents();
+  /** What an opening event stream sends right after `connected`: the extensions' footer, header, status items and widgets there are now. */
+  extensionDisplayEvents(): ServerAgentEvent[] {
+    return this.ui.extensionDisplayEvents();
   }
 
   onEvent(listener: EventListener): () => void {
@@ -1558,6 +1567,8 @@ export class AgentSessionWrapper {
       listener({ type: "session_ended", sessionId: this.sessionId });
       return () => {};
     }
+    // Before the listener joins: lines a skipped draw reports now went to no one before.
+    this.ui.renderStaleExtensionFrames();
     this.listeners.add(listener);
     if (this.replacedBy) listener({ type: "session_replaced", sessionId: this.sessionId, newSessionId: this.replacedBy });
     for (const event of this.ui.pendingUiRequests.values()) listener(event);
@@ -1935,12 +1946,17 @@ export class AgentSessionWrapper {
       }
 
       case "extension_ui_resize": {
-        this.ui.resizeCustomUi(command.id, command.columns);
+        this.ui.resizeCustomUi(command.id, command.columns, command.rows);
         return null;
       }
 
       case "extension_footer_resize": {
         this.ui.resizeExtensionFooter(command.columns);
+        return null;
+      }
+
+      case "dismiss_editor_suggestion": {
+        this.ui.dismissEditorSuggestion(command.text);
         return null;
       }
 
@@ -2087,7 +2103,7 @@ export class AgentSessionWrapper {
       // run settled, and the run's Stop must still keep its push and chime away.
       if (!streamingBehavior) {
         this.lastRunAborted = false;
-        this.lastRunFailed = false;
+        this.lastRunReply = null;
       }
       // A long-lived custom() the command opens hands the prompt back: the POST is
       // answered, the count released and prompt_done sent once, while pi's prompt()
@@ -2181,7 +2197,16 @@ export class AgentSessionWrapper {
   /** `get_state`: the session's state for the page. */
   private async runGetState(): Promise<unknown> {
     const model = this.inner.model;
-    const contextUsage = this.inner.getContextUsage();
+    // pi projects and estimates the whole branch for it (4 ms at 20k entries, 19 ms at 60k), and
+    // this read runs on every poll and after every model step. It reads only the entries, the leaf
+    // and the model whose limits apply (pi's `_limitsModel()`: the routed one, else `model`).
+    const limitsModel = this.inner.routedModel?.model ?? model;
+    const contextUsage = memoBySessionState(
+      this.inner.sessionManager,
+      contextUsageBySession,
+      [limitsModel, limitsModel?.contextWindow],
+      () => this.inner.getContextUsage(),
+    );
     return {
       sessionId: this.inner.sessionId,
       sessionFile: this.inner.sessionFile ?? "",
@@ -2217,6 +2242,7 @@ export class AgentSessionWrapper {
       extensionWidgets: this.ui.getExtensionWidgets(),
       extensionFooter: this.ui.getExtensionFooter(),
       extensionHeader: this.ui.getExtensionHeader(),
+      editorSuggestion: this.ui.getEditorSuggestion(),
     };
   }
 
@@ -2358,7 +2384,7 @@ export class AgentSessionWrapper {
     this.ui.renewExtensionUiStop();
     const activeToolNames = this.inner.getActiveToolNames();
     await this.waitForExtensionsBound();
-    this.ui.extensionStatuses.clear();
+    this.ui.resetExtensionStatusesForReload();
     this.ui.resetExtensionWidgetsForReload();
     this.ui.resetExtensionFrames();
     this.syncProjectTrust();
@@ -2419,6 +2445,7 @@ export class AgentSessionWrapper {
           }),
         });
       }
+      if (result.fullOutputPath) this.bashOutputPaths.add(result.fullOutputPath);
       this.persistBashOnlySession();
       return result;
     } finally {
@@ -2712,7 +2739,7 @@ export class AgentSessionWrapper {
           });
           return;
         }
-        this.ui.extensionStatuses.clear();
+        this.ui.resetExtensionStatusesForReload();
         this.ui.resetExtensionWidgetsForReload();
         this.ui.resetExtensionFrames();
         this.syncProjectTrust();
@@ -2748,13 +2775,17 @@ export class AgentSessionWrapper {
   }
 
   /**
-   * pi's TUI lists `[Extension issues]` again after `/reload`: an edited extension that broke says
-   * so to every stream on the session, and they replace the startup notices later streams get.
+   * pi's TUI lists `[Prompt conflicts]` and `[Extension issues]` again after `/reload`: an edited
+   * template or extension that broke says so to every stream on the session, and they replace the
+   * startup notices later streams get.
    */
   private reportReloadIssues(): void {
     let issues: StartupIssue[];
     try {
-      issues = collectStartupIssues({ extensions: this.inner.resourceLoader?.getExtensions?.() });
+      issues = collectStartupIssues({
+        extensions: this.inner.resourceLoader?.getExtensions?.(),
+        prompts: this.inner.resourceLoader?.getPrompts?.(),
+      });
     } catch {
       return; // The reload itself went through; its report is best effort.
     }
