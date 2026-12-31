@@ -299,9 +299,13 @@ async function cardNoticeForRun(ctx: ExtensionContext, memory: NoticeMemory, del
   return noticeForSession(ctx, memory, delegatedCard);
 }
 
-async function noticeDelegatedFrom(sessionId: string): Promise<string | null> {
-  const trimmed = (await readSessionDelegatedFrom(sessionId))?.trim();
-  return trimmed ? trimmed : null;
+async function delegatedFromForSession(sessionId: string): Promise<string | null> {
+  try {
+    const trimmed = (await readSessionDelegatedFrom(sessionId))?.trim();
+    return trimmed ? trimmed : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -335,7 +339,7 @@ async function noticeForSession(
   delegatedCard: boolean,
 ) {
   const sessionId = ctx.sessionManager.getSessionId();
-  const delegatedFrom = delegatedCard ? await noticeDelegatedFrom(sessionId) : null;
+  const delegatedFrom = delegatedCard ? await delegatedFromForSession(sessionId) : null;
   const snapshot = await readNoticeBoard(ctx, delegatedFrom);
   if (!snapshot.ok) return undefined;
   const context = contextEntries(ctx);
@@ -489,8 +493,10 @@ export function createKanbanExtension(options?: KanbanNoticeOptions): InlineExte
             return toolResult({ ok: false, code: "read-only", error: "This session is read-only. Use kanban read or search; switch to a write-capable session or subagent profile to create, update or comment on tasks." });
           }
           const sessionId = ctx.sessionManager.getSessionId();
+          const delegatedFrom = await delegatedFromForSession(sessionId);
           const result = await executeKanbanCoreToolRequest(ctx.cwd, {
             sessionId,
+            delegatedFrom,
             sessionTitle: ctx.sessionManager.getSessionName() ?? sessionId,
           }, parsed.request, {}, signal);
           // A claim or lane change is news now, not at the next user turn: a long
