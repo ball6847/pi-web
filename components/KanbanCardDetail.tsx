@@ -20,6 +20,7 @@ import { KanbanCardKeyChip } from "./KanbanCardKeyChip";
 import {
   kanbanAddCard,
   kanbanAddCardComment,
+  kanbanDeleteCardComment,
   kanbanLinkCard,
   kanbanMoveCard,
   kanbanUnlinkCard,
@@ -161,14 +162,24 @@ function CaretIcon() {
   );
 }
 
+function TrashIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" />
+    </svg>
+  );
+}
+
 function CommentEntry({
   comment,
   sessions,
   onOpenSession,
+  onDelete,
 }: {
   comment: KanbanComment;
   sessions: SessionInfo[];
   onOpenSession(sessionId: string, title: string): void;
+  onDelete(commentId: string): void;
 }) {
   const { t } = useI18n();
   const agent = comment.author === "agent";
@@ -228,6 +239,31 @@ function CommentEntry({
           <span style={{ fontSize: 10.5, color: "var(--text-dim)", flexShrink: 0 }}>
             {relativeTime(comment.createdAt)}
           </span>
+        )}
+        <span style={{ flex: 1 }} />
+        {!agent && (
+          <button
+            type="button"
+            onClick={() => onDelete(comment.id)}
+            title={t("kanban.detailCommentDelete")}
+            aria-label={t("kanban.detailCommentDelete")}
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              width: 20,
+              height: 20,
+              padding: 0,
+              background: "none",
+              border: "none",
+              borderRadius: 4,
+              color: "var(--text-dim)",
+              cursor: "pointer",
+              flexShrink: 0,
+            }}
+          >
+            <TrashIcon />
+          </button>
         )}
       </div>
       <div style={{ fontSize: 12, lineHeight: 1.5, color: "var(--text)" }}>
@@ -492,6 +528,12 @@ export function KanbanCardDetail(props: KanbanCardDetailProps) {
     return items.sort((left, right) => left.at - right.at);
   }, [activity.activity, comments.comments]);
   const journalCount = comments.total + activity.total;
+  const hasOlder = comments.hasMore || activity.hasMore;
+  const loadingOlder = comments.loadingOlder || activity.loadingOlder;
+  const loadOlder = () => {
+    if (comments.hasMore) comments.loadOlder();
+    if (activity.hasMore) activity.loadOlder();
+  };
 
   const sessionOptions = useMemo(
     () => kanbanSessionOptions(sessions, runningSessionIds, card),
@@ -951,6 +993,19 @@ export function KanbanCardDetail(props: KanbanCardDetailProps) {
                     aria-hidden="true"
                     style={{ position: "absolute", left: 7, top: 6, bottom: 6, width: 1, background: "var(--border)" }}
                   />
+                  {hasOlder && (
+                    <li style={{ listStyle: "none", paddingLeft: 24 }}>
+                      <button
+                        type="button"
+                        data-kanban-load-older
+                        onClick={loadOlder}
+                        disabled={loadingOlder}
+                        style={{ ...SEGMENT_BASE, padding: "1px 0", fontSize: 10.5, color: "var(--text-dim)" }}
+                      >
+                        {loadingOlder ? t("kanban.activityLoadingOlder") : t("kanban.activityLoadOlder")}
+                      </button>
+                    </li>
+                  )}
                   {timeline.map((item, index) =>
                     item.kind === "comment" ? (
                       <CommentEntry
@@ -958,6 +1013,7 @@ export function KanbanCardDetail(props: KanbanCardDetailProps) {
                         comment={item.comment}
                         sessions={sessions}
                         onOpenSession={onOpenSession}
+                        onDelete={(commentId) => card && kanbanDeleteCardComment(projectDir, card.id, commentId)}
                       />
                     ) : (
                       <ActivityRow

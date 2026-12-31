@@ -22,6 +22,7 @@ export interface KanbanCoreCard {
   title: string;
   description: string;
   laneId: string;
+  position: number;
   deviceId: string | null;
   sessionId: string | null;
   sessionTitle: string | null;
@@ -57,6 +58,12 @@ export interface KanbanCoreCardSummary {
   key: string;
   title: string;
   laneId: string;
+  position: number;
+  description: string;
+  sessionId: string | null;
+  sessionTitle: string | null;
+  createdAt: number;
+  updatedAt: number;
   linked?: true;
   excerpt: string;
 }
@@ -74,6 +81,7 @@ export interface KanbanCoreComment {
 export type KanbanCoreActivityKind = "created" | "moved" | "title" | "description" | "linked" | "unlinked" | "lane-deleted";
 
 export interface KanbanCoreActivityLine {
+  id: string;
   kind: KanbanCoreActivityKind;
   at: number;
   from?: string;
@@ -146,6 +154,44 @@ export interface KanbanCoreCommentResult {
   revision: number;
 }
 
+export interface KanbanCoreCardDeleted {
+  ok: true;
+  action: "delete";
+  boardId: string;
+  cardId: string;
+  revision: number;
+}
+
+export interface KanbanCoreCommentDeleted {
+  ok: true;
+  action: "delete";
+  boardId: string;
+  commentId: string;
+  card: KanbanCoreCard;
+  lane: KanbanCoreLane;
+  nextLaneId: string | null;
+  currentCardId: string | null;
+  revision: number;
+}
+
+export interface KanbanCoreCommentsPage {
+  ok: true;
+  boardId: string;
+  cardId: string;
+  comments: KanbanCoreComment[];
+  total: number;
+  revision: number;
+}
+
+export interface KanbanCoreActivityPage {
+  ok: true;
+  boardId: string;
+  cardId: string;
+  activity: KanbanCoreActivityLine[];
+  total: number;
+  revision: number;
+}
+
 export interface KanbanCoreBoardCreated {
   ok: true;
   boardId: string;
@@ -200,7 +246,13 @@ export interface KanbanCoreRequestOptions {
 export interface KanbanCoreSearchParams {
   query?: string;
   laneId?: string;
+  sessionId?: string;
   limit?: number;
+}
+
+export interface KanbanCorePageParams {
+  limit?: number;
+  before?: string;
 }
 
 export interface KanbanCoreCreateBoardRequest {
@@ -241,6 +293,8 @@ export interface KanbanCoreUpdateCardRequest {
   title?: string;
   description?: string;
   laneId?: string;
+  position?: number;
+  beforeCardId?: string;
   deviceId?: string;
   sessionId?: string;
   sessionTitle?: string;
@@ -264,6 +318,13 @@ export interface KanbanCoreUnlinkCardRequest {
   deviceId?: string;
   sessionId?: string;
   sessionTitle?: string;
+}
+
+export interface KanbanCoreDeleteRequest {
+  deviceId?: string;
+  sessionId?: string;
+  sessionTitle?: string;
+  delegatedFromSessionId?: string;
 }
 
 type HttpMethod = "GET" | "POST" | "PATCH" | "DELETE";
@@ -305,7 +366,15 @@ function queryString(params: KanbanCoreSearchParams): string {
   const parts: string[] = [];
   if (params.query !== undefined) parts.push(`query=${encoded(params.query)}`);
   if (params.laneId !== undefined) parts.push(`laneId=${encoded(params.laneId)}`);
+  if (params.sessionId !== undefined) parts.push(`sessionId=${encoded(params.sessionId)}`);
   if (params.limit !== undefined) parts.push(`limit=${encoded(String(params.limit))}`);
+  return parts.length > 0 ? `?${parts.join("&")}` : "";
+}
+
+function pageQueryString(params: KanbanCorePageParams): string {
+  const parts: string[] = [];
+  if (params.limit !== undefined) parts.push(`limit=${encoded(String(params.limit))}`);
+  if (params.before !== undefined) parts.push(`before=${encoded(params.before)}`);
   return parts.length > 0 ? `?${parts.join("&")}` : "";
 }
 
@@ -544,6 +613,59 @@ export function createKanbanCoreClient(config: KanbanCoreConfig, fetchImpl: type
         path: `/boards/${encoded(boardId)}/current-card`,
         body,
         ifMatch: options?.ifMatch,
+      });
+    },
+
+    deleteCard(
+      boardId: string,
+      cardRef: string,
+      body?: KanbanCoreDeleteRequest,
+      options?: KanbanCoreRequestOptions,
+    ): Promise<KanbanCoreResult<KanbanCoreCardDeleted>> {
+      const spec: RequestSpec = {
+        method: "DELETE",
+        path: `/boards/${encoded(boardId)}/cards/${encoded(cardRef)}`,
+        ifMatch: options?.ifMatch,
+      };
+      if (body !== undefined) spec.body = body;
+      return request(spec);
+    },
+
+    deleteComment(
+      boardId: string,
+      cardRef: string,
+      commentId: string,
+      body?: KanbanCoreDeleteRequest,
+      options?: KanbanCoreRequestOptions,
+    ): Promise<KanbanCoreResult<KanbanCoreCommentDeleted>> {
+      const spec: RequestSpec = {
+        method: "DELETE",
+        path: `/boards/${encoded(boardId)}/cards/${encoded(cardRef)}/comments/${encoded(commentId)}`,
+        ifMatch: options?.ifMatch,
+      };
+      if (body !== undefined) spec.body = body;
+      return request(spec);
+    },
+
+    listCardComments(
+      boardId: string,
+      cardRef: string,
+      params: KanbanCorePageParams = {},
+    ): Promise<KanbanCoreResult<KanbanCoreCommentsPage>> {
+      return request({
+        method: "GET",
+        path: `/boards/${encoded(boardId)}/cards/${encoded(cardRef)}/comments${pageQueryString(params)}`,
+      });
+    },
+
+    listCardActivity(
+      boardId: string,
+      cardRef: string,
+      params: KanbanCorePageParams = {},
+    ): Promise<KanbanCoreResult<KanbanCoreActivityPage>> {
+      return request({
+        method: "GET",
+        path: `/boards/${encoded(boardId)}/cards/${encoded(cardRef)}/activity${pageQueryString(params)}`,
       });
     },
 

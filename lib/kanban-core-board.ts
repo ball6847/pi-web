@@ -117,12 +117,13 @@ function cardFromSummary(card: KanbanCoreCardSummary): KanbanCard {
     id: card.id,
     number: cardNumberFromKey(card.key),
     title: card.title,
-    description: card.excerpt,
+    description: card.description,
     laneId: card.laneId,
-    sessionId: null,
-    sessionTitle: null,
-    createdAt: 0,
-    updatedAt: 0,
+    position: card.position,
+    sessionId: card.sessionId,
+    sessionTitle: card.sessionTitle,
+    createdAt: card.createdAt,
+    updatedAt: card.updatedAt,
   };
 }
 
@@ -133,6 +134,7 @@ function cardFromCore(card: KanbanCoreCard): KanbanCard {
     title: card.title,
     description: card.description,
     laneId: card.laneId,
+    position: card.position,
     sessionId: card.sessionId,
     sessionTitle: card.sessionTitle,
     createdAt: card.createdAt,
@@ -152,9 +154,9 @@ function commentFromCore(comment: KanbanCoreComment): KanbanComment {
   };
 }
 
-function activityFromCore(line: KanbanCoreActivityLine, index: number, cardId: string): KanbanActivity {
+function activityFromCore(line: KanbanCoreActivityLine, cardId: string): KanbanActivity {
   return {
-    id: String(index),
+    id: line.id,
     cardId,
     kind: line.kind,
     from: line.from ?? null,
@@ -163,6 +165,21 @@ function activityFromCore(line: KanbanCoreActivityLine, index: number, cardId: s
     actorSessionTitle: line.actor ?? null,
     createdAt: line.at,
   };
+}
+
+function orderCardsByLanePosition(cards: KanbanCard[], lanes: KanbanCoreLaneOverview[]): KanbanCard[] {
+  const laneOrder = new Map(lanes.map((lane, index) => [lane.id, index]));
+  return cards
+    .map((card, index) => ({ card, index }))
+    .sort((left, right) => {
+      const leftLane = laneOrder.get(left.card.laneId) ?? lanes.length;
+      const rightLane = laneOrder.get(right.card.laneId) ?? lanes.length;
+      if (leftLane !== rightLane) return leftLane - rightLane;
+      const positionDiff = (left.card.position ?? 0) - (right.card.position ?? 0);
+      if (positionDiff !== 0) return positionDiff;
+      return left.index - right.index;
+    })
+    .map((entry) => entry.card);
 }
 
 function nextCardNumber(cards: KanbanCard[]): number {
@@ -213,21 +230,7 @@ export async function readKanbanCoreBoard(
     if (!overview.ok) return failureFromCore(overview, runtime.apiKey);
     const search = await runtime.client.searchCards(boardId, { limit: SEARCH_LIMIT });
     if (!search.ok) return failureFromCore(search, runtime.apiKey);
-    const hydrated = await Promise.all(search.data.cards.map(async (summary) => {
-      const card = cardFromSummary(summary);
-      if (summary.linked !== true) return { ok: true as const, card };
-      const read = await runtime.client.getCard(boardId, summary.id);
-      if (!read.ok) return { ok: false as const, failure: read };
-      return {
-        ok: true as const,
-        card: { ...card, sessionId: read.data.card.sessionId, sessionTitle: read.data.card.sessionTitle },
-      };
-    }));
-    const cards: KanbanCard[] = [];
-    for (const entry of hydrated) {
-      if (!entry.ok) return failureFromCore(entry.failure, runtime.apiKey);
-      cards.push(entry.card);
-    }
+    const cards = orderCardsByLanePosition(search.data.cards.map(cardFromSummary), overview.data.lanes);
     const projectDir = (await resolveProject(cwd)).projectRoot;
     return assembleBoard(projectDir, overview.data, cards);
   } catch (error) {
@@ -306,9 +309,15 @@ export async function readKanbanCoreNoticeBoard(
   }
 }
 
+export interface KanbanCoreCardPageParams {
+  limit?: number;
+  before?: string;
+}
+
 export async function readKanbanCoreCardComments(
   cwd: string,
   cardId: string,
+  params: KanbanCoreCardPageParams = {},
   deps: KanbanCoreBoardDeps = {},
 ): Promise<{ ok: true; comments: KanbanComment[]; total: number; revision: number } | KanbanFailure> {
   const runtimeResult = createRuntime(deps);
@@ -320,13 +329,13 @@ export async function readKanbanCoreCardComments(
       if (resolved.code === "board-not-found") return { ok: true, comments: [], total: 0, revision: 0 };
       return failureFromCore(resolved, runtime.apiKey);
     }
-    const read = await runtime.client.getCard(resolved.data.boardId, cardId);
-    if (!read.ok) return failureFromCore(read, runtime.apiKey);
+    const page = await runtime.client.listCardComments(resolved.data.boardId, cardId, params);
+    if (!page.ok) return failureFromCore(page, runtime.apiKey);
     return {
       ok: true,
-      comments: read.data.comments.map(commentFromCore),
-      total: read.data.commentCount,
-      revision: read.data.revision,
+      comments: page.data.comments.map(commentFromCore),
+      total: page.data.total,
+      revision: page.data.revision,
     };
   } catch (error) {
     return internalFailure(error, runtime.apiKey);
@@ -336,6 +345,7 @@ export async function readKanbanCoreCardComments(
 export async function readKanbanCoreCardActivity(
   cwd: string,
   cardId: string,
+  params: KanbanCoreCardPageParams = {},
   deps: KanbanCoreBoardDeps = {},
 ): Promise<{ ok: true; activity: KanbanActivity[]; total: number; revision: number } | KanbanFailure> {
   const runtimeResult = createRuntime(deps);
@@ -347,13 +357,13 @@ export async function readKanbanCoreCardActivity(
       if (resolved.code === "board-not-found") return { ok: true, activity: [], total: 0, revision: 0 };
       return failureFromCore(resolved, runtime.apiKey);
     }
-    const read = await runtime.client.getCard(resolved.data.boardId, cardId);
-    if (!read.ok) return failureFromCore(read, runtime.apiKey);
+    const page = await runtime.client.listCardActivity(resolved.data.boardId, cardId, params);
+    if (!page.ok) return failureFromCore(page, runtime.apiKey);
     return {
       ok: true,
-      activity: read.data.activity.map((line, index) => activityFromCore(line, index, read.data.card.id)),
-      total: read.data.activityTotal,
-      revision: read.data.revision,
+      activity: page.data.activity.map((line) => activityFromCore(line, page.data.cardId)),
+      total: page.data.total,
+      revision: page.data.revision,
     };
   } catch (error) {
     return internalFailure(error, runtime.apiKey);

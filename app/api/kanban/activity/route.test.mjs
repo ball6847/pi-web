@@ -104,35 +104,17 @@ function resolveThen(respond) {
     : respond(request);
 }
 
-function cardRead(overrides = {}) {
+function activityPage(overrides = {}) {
   return {
     ok: true,
-    action: "read",
     boardId: BOARD_ID,
-    card: {
-      id: "card-1",
-      number: 1,
-      key: "PIW-1",
-      title: "Card",
-      description: "Body",
-      laneId: "lane-plan",
-      deviceId: null,
-      sessionId: "session-1",
-      sessionTitle: "Session",
-      createdAt: 11,
-      updatedAt: 22,
-    },
-    lane: { id: "lane-plan", name: "Plan", description: "Planned" },
-    nextLaneId: "lane-implement",
-    currentCardId: "card-1",
-    revision: 15,
-    comments: [],
-    commentCount: 0,
+    cardId: "card-1",
     activity: [
-      { kind: "created", at: 41 },
-      { kind: "moved", at: 44, from: "Todo", to: "Plan", actor: "Session" },
+      { id: "act-1", kind: "created", at: 41 },
+      { id: "act-2", kind: "moved", at: 44, from: "Todo", to: "Plan", actor: "Session" },
     ],
-    activityTotal: 9,
+    total: 9,
+    revision: 15,
     ...overrides,
   };
 }
@@ -145,20 +127,20 @@ async function getActivity(project, extra = "", headers = TRUSTED) {
   return { status: response.status, body: await response.json() };
 }
 
-test("GET maps kanban-core activity lines, total and revision and ignores before", async (t) => {
+test("GET maps a paged kanban-core activity page with real ids and forwards limit and before", async (t) => {
   const f = await fixture(t, resolveThen((request) => {
-    if (request.path === `/boards/${BOARD_ID}/cards/card-1`) return { status: 200, body: cardRead() };
+    if (request.path.startsWith(`/boards/${BOARD_ID}/cards/card-1/activity`)) return { status: 200, body: activityPage() };
     return { status: 500, body: { ok: false, code: "internal", error: "unexpected request" } };
   }));
 
-  const result = await getActivity(f.project, "&before=ignored-cursor");
+  const result = await getActivity(f.project, "&limit=12&before=act-1");
 
   assert.equal(result.status, 200);
   assert.deepEqual(result.body, {
     cardId: "card-1",
     activity: [
       {
-        id: "0",
+        id: "act-1",
         cardId: "card-1",
         kind: "created",
         from: null,
@@ -168,7 +150,7 @@ test("GET maps kanban-core activity lines, total and revision and ignores before
         createdAt: 41,
       },
       {
-        id: "1",
+        id: "act-2",
         cardId: "card-1",
         kind: "moved",
         from: "Todo",
@@ -183,10 +165,25 @@ test("GET maps kanban-core activity lines, total and revision and ignores before
   });
   assert.deepEqual(f.requests.map((request) => [request.method, request.path]), [
     ["POST", "/projects/resolve"],
-    ["GET", `/boards/${BOARD_ID}/cards/card-1`],
+    ["GET", `/boards/${BOARD_ID}/cards/card-1/activity?limit=12&before=act-1`],
   ]);
   assert.equal(f.requests[1].headers.authorization, `Bearer ${API_KEY}`);
-  assert.equal(f.requests.some((request) => request.path.includes("before")), false);
+});
+
+test("GET defaults the activity page limit and rejects invalid limit or before", async (t) => {
+  const f = await fixture(t, resolveThen(() => ({ status: 200, body: activityPage() })));
+
+  const defaulted = await getActivity(f.project);
+  assert.equal(defaulted.status, 200);
+  assert.equal(f.requests.at(-1).path, `/boards/${BOARD_ID}/cards/card-1/activity?limit=50`);
+
+  const requestsBefore = f.requests.length;
+  for (const extra of ["&limit=0", "&limit=51", "&limit=abc", "&before=", "&before=%20%20"]) {
+    const invalid = await getActivity(f.project, extra);
+    assert.equal(invalid.status, 400, extra);
+    assert.equal(invalid.body.code, "invalid-request", extra);
+  }
+  assert.equal(f.requests.length, requestsBefore, "invalid paging never reaches kanban-core");
 });
 
 test("GET answers an empty trail for a missing board without creating it", async (t) => {

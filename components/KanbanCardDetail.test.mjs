@@ -51,7 +51,14 @@ function setup(options = {}) {
     // The key plus the interpolation, so a test can name either.
     useI18n: () => ({ t: (key, params) => (params && params.lane !== undefined ? `${key}:${params.lane}` : key) }),
     useKanbanBoard: () => board,
-    useKanbanCardComments: () => ({ status: "ready", comments: options.comments ?? [], total: (options.comments ?? []).length }),
+    useKanbanCardComments: () => options.commentsView ?? ({
+      status: "ready",
+      comments: options.comments ?? [],
+      total: (options.comments ?? []).length,
+      hasMore: false,
+      loadingOlder: false,
+      loadOlder: noop,
+    }),
     // The activity journal (another feature's route): an empty, ready page by default.
     useKanbanCardActivity: () => options.activity ?? ({ activity: [], total: 0, status: "ready", hasMore: false, loadingOlder: false, loadOlder: noop }),
     kanbanCardKey,
@@ -168,6 +175,7 @@ function byline(ui, comment, options = {}) {
     comment,
     sessions: options.sessions ?? [session],
     onOpenSession: options.onOpenSession ?? noop,
+    onDelete: options.onDelete ?? noop,
   });
 }
 
@@ -370,15 +378,31 @@ test("a missing source session is plain muted text with the stored id", (t) => {
   noTitle.unmount();
 });
 
-test("a browser note stays plain You with no session link and no delete control", (t) => {
+test("a browser note stays plain You with no session link and keeps its delete control", (t) => {
   const ui = setup();
   t.after(() => ui.cleanup());
-  const view = byline(ui, agentComment({ author: "user", sessionId: null, sessionTitle: null }), { sessions: [] });
+  const deleted = [];
+  const view = byline(ui, agentComment({ author: "user", sessionId: null, sessionTitle: null }), {
+    sessions: [],
+    onDelete: (id) => deleted.push(id),
+  });
   t.after(() => view.unmount());
 
   assert.equal(sessionLink(view), null);
   assert.ok(all(view.result, (node) => node.type === "span" && node.props.children?.[0] === "kanban.detailCommentYou")[0]);
-  assert.equal(all(view.result, (node) => node.type === "button" && node.props.title === "kanban.detailCommentDelete").length, 0, "comment delete is hidden");
+  const remove = all(view.result, (node) => node.type === "button" && node.props.title === "kanban.detailCommentDelete");
+  assert.equal(remove.length, 1, "a browser note keeps its delete button");
+  remove[0].props.onClick();
+  assert.deepEqual(deleted, ["comment-1"]);
+});
+
+test("an agent note has no delete control", (t) => {
+  const ui = setup();
+  t.after(() => ui.cleanup());
+  const view = byline(ui, agentComment(), { sessions: [] });
+  t.after(() => view.unmount());
+
+  assert.equal(all(view.result, (node) => node.type === "button" && node.props.title === "kanban.detailCommentDelete").length, 0);
 });
 
 test("the detail tab omits the Updated line until the card has a real timestamp", (t) => {
@@ -392,15 +416,27 @@ test("the detail tab omits the Updated line until the card has a real timestamp"
   assert.equal(updatedLabel(dated)?.props.children[0].startsWith("kanban.detailUpdated"), true);
 });
 
-test("the detail tab hides card delete and paged activity controls", (t) => {
+test("the detail tab keeps card delete hidden", (t) => {
+  const ui = setup();
+  t.after(() => ui.cleanup());
+  const view = ui.render(boardOf([card("lane-todo")]));
+
+  assert.equal(
+    all(view.result, (node) => node.type === "button" && (node.props.title === "kanban.detailDelete" || node.props["aria-label"] === "kanban.detailDelete")).length,
+    0,
+    "card delete stays on the board card menu",
+  );
+});
+
+test("the detail tab deletes a browser comment through kanbanDeleteCardComment", (t) => {
   const ui = setup({
-    activity: {
-      activity: [
-        { id: "a1", cardId: "card-1", kind: "created", from: null, to: "Todo", actorSessionId: null, actorSessionTitle: null, createdAt: 0 },
-      ],
-      total: 10,
+    commentsView: {
       status: "ready",
-      hasMore: true,
+      comments: [
+        { id: "c1", cardId: "card-1", author: "user", sessionId: null, sessionTitle: null, body: "Note", createdAt: 10 },
+      ],
+      total: 1,
+      hasMore: false,
       loadingOlder: false,
       loadOlder: noop,
     },
@@ -408,15 +444,54 @@ test("the detail tab hides card delete and paged activity controls", (t) => {
   t.after(() => ui.cleanup());
   const view = ui.render(boardOf([card("lane-todo")]));
 
+  const entry = all(view.result, (node) => node.type === ui.context.components.CommentEntry)[0];
+  assert.ok(entry);
+  entry.props.onDelete("c1");
+  assert.deepEqual(JSON.parse(JSON.stringify(ui.calls)), [["kanbanDeleteCardComment", "/project", "card-1", "c1"]]);
+});
+
+test("Load older paging appears for the comments and activity feeds and fetches both available pages", (t) => {
+  const ui = setup({
+    activity: {
+      activity: [
+        { id: "a1", cardId: "card-1", kind: "created", from: null, to: "Todo", actorSessionId: null, actorSessionTitle: null, createdAt: 0 },
+      ],
+      total: 100,
+      status: "ready",
+      hasMore: true,
+      loadingOlder: false,
+      loadOlder: () => ui.calls.push(["loadOlderActivity"]),
+    },
+    commentsView: {
+      status: "ready",
+      comments: [
+        { id: "c1", cardId: "card-1", author: "user", sessionId: null, sessionTitle: null, body: "Note", createdAt: 1 },
+      ],
+      total: 200,
+      hasMore: true,
+      loadingOlder: false,
+      loadOlder: () => ui.calls.push(["loadOlderComments"]),
+    },
+  });
+  t.after(() => ui.cleanup());
+  const view = ui.render(boardOf([card("lane-todo")]));
+
+  const controls = all(view.result, (node) => node.type === "button" && node.props["data-kanban-load-older"] === true);
+  assert.equal(controls.length, 1);
+  assert.equal(controls[0].props.disabled, false);
+  assert.deepEqual(controls[0].props.children, ["kanban.activityLoadOlder"]);
+  controls[0].props.onClick();
+  assert.deepEqual(ui.calls, [["loadOlderComments"], ["loadOlderActivity"]]);
+});
+
+test("Load older paging hides when neither feed has older rows", (t) => {
+  const ui = setup();
+  t.after(() => ui.cleanup());
+  const view = ui.render(boardOf([card("lane-todo")]));
+
   assert.equal(
-    all(view.result, (node) => node.type === "button" && (node.props.title === "kanban.detailDelete" || node.props["aria-label"] === "kanban.detailDelete")).length,
+    all(view.result, (node) => node.type === "button" && node.props["data-kanban-load-older"] === true).length,
     0,
-    "card delete is hidden",
-  );
-  assert.equal(
-    all(view.result, (node) => node.type === "button" && (node.props.children === "kanban.activityLoadOlder" || node.props.children === "kanban.activityLoadingOlder")).length,
-    0,
-    "activity paging is hidden",
   );
 });
 

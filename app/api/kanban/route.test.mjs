@@ -117,6 +117,12 @@ function searchBody(state) {
       key: card.key,
       title: card.title,
       laneId: card.laneId,
+      position: card.position ?? 0,
+      description: card.description,
+      sessionId: card.sessionId ?? null,
+      sessionTitle: card.sessionTitle ?? null,
+      createdAt: card.createdAt,
+      updatedAt: card.updatedAt,
       ...(card.sessionId ? { linked: true } : {}),
       excerpt: card.description,
     })),
@@ -208,6 +214,7 @@ function coreServer(state) {
         title: body.title,
         description: body.description ?? "",
         laneId: body.laneId ?? state.lanes[0].id,
+        position: state.cards.filter((entry) => entry.laneId === (body.laneId ?? state.lanes[0].id)).length,
         deviceId: body.deviceId ?? null,
         sessionId: body.sessionId ?? null,
         sessionTitle: body.sessionTitle ?? null,
@@ -217,6 +224,13 @@ function coreServer(state) {
       state.cards.push(card);
       state.revision += 1;
       return { status: 201, body: mutationBody("create", state, card) };
+    }
+    if (request.method === "DELETE" && segments.length === 4 && segments[2] === "cards") {
+      const index = state.cards.findIndex((entry) => entry.id === segments[3]);
+      if (index < 0) return { status: 422, body: { ok: false, code: "refused", error: "Card not found in this board." } };
+      const [card] = state.cards.splice(index, 1);
+      state.revision += 1;
+      return { status: 200, body: { ok: true, action: "delete", boardId: state.boardId, cardId: card.id, revision: state.revision } };
     }
     return { status: 500, body: { ok: false, code: "internal", error: "unexpected request" } };
   };
@@ -321,7 +335,7 @@ test("GET and POST return 400 with the env message when kanban-core config is mi
   assert.equal(f.requests.length, 0);
 });
 
-test("POST writes supported actions to kanban-core and refuses unsupported actions with zero HTTP", async (t) => {
+test("POST writes supported actions to kanban-core and rejects an unknown action with zero HTTP", async (t) => {
   const f = await fixture(t);
   const created = await post({ cwd: f.project, action: "add-card", laneId: "lane-todo", title: "Route card" });
   assert.equal(created.status, 200);
@@ -329,6 +343,7 @@ test("POST writes supported actions to kanban-core and refuses unsupported actio
   assert.equal(created.body.board.cards.length, 1);
   assert.equal(created.body.board.cards[0].title, "Route card");
   assert.equal(created.body.board.cards[0].laneId, "lane-todo");
+  assert.equal(created.body.board.cards[0].position, 0);
   assert.equal(created.body.createdCardId, created.body.board.cards[0].id, "the route names the card the backend actually created");
   assert.equal(created.body.createdCardId, f.state.cards[0].id);
   const createRequest = f.requests.find((request) => request.method === "POST" && request.path.startsWith(`/boards/${BOARD_ID}/cards`));
@@ -336,15 +351,20 @@ test("POST writes supported actions to kanban-core and refuses unsupported actio
   assert.equal(createRequest.body.title, "Route card");
   assert.equal(createRequest.body.laneId, "lane-todo");
 
-  const requestsBeforeRefusal = f.requests.length;
-  const refused = await post({ cwd: f.project, action: "delete-card", cardId: "card-1" });
-  assert.equal(refused.status, 400);
-  assert.deepEqual(refused.body, {
-    error: "delete-card is not available with kanban-core yet",
-    code: "refused",
-  });
-  assert.equal(f.requests.length, requestsBeforeRefusal);
-  assert.equal(f.state.cards.length, 1);
+  const createdId = created.body.createdCardId;
+  const removed = await post({ cwd: f.project, action: "delete-card", cardId: createdId });
+  assert.equal(removed.status, 200);
+  assert.equal(removed.body.board.cards.length, 0);
+  const deleteRequest = f.requests.find((request) => request.method === "DELETE" && request.path === `/boards/${BOARD_ID}/cards/${createdId}`);
+  assert.ok(deleteRequest);
+  assert.equal(typeof deleteRequest.body.deviceId, "string");
+  assert.ok(deleteRequest.body.deviceId.length > 0);
+
+  const requestsBeforeUnknown = f.requests.length;
+  const unknown = await post({ cwd: f.project, action: "not-an-action" });
+  assert.equal(unknown.status, 400);
+  assert.deepEqual(unknown.body, { error: "Unknown action", code: "invalid-request" });
+  assert.equal(f.requests.length, requestsBeforeUnknown);
 });
 
 test("POST link-session links an unlinked card and returns the linked card state; an already-linked card is refused", async (t) => {

@@ -32,6 +32,8 @@ export interface KanbanCard {
   title: string;
   description: string;
   laneId: string;
+  /** Dense 0-based order within the card's lane; cards in a lane sort by position. */
+  position?: number;
   /** The linked pi session id, or null for a sessionless card. */
   sessionId: string | null;
   /** Display name of the session, snapshotted at link time and kept after an unlink. */
@@ -244,7 +246,7 @@ export type KanbanAction =
   | { action: "add-card"; laneId: string; title: string; description?: string; sessionId?: string | null; sessionTitle?: string | null; cardId?: string }
   | { action: "edit-card"; cardId: string; title?: string; description?: string }
   | { action: "delete-card"; cardId: string }
-  | { action: "move-card"; cardId: string; laneId: string; beforeCardId?: string | null }
+  | { action: "move-card"; cardId: string; laneId: string; beforeCardId?: string | null; position?: number }
   | { action: "advance-card"; cardId: string }
   | { action: "link-session"; cardId: string; sessionId: string; sessionTitle: string }
   | { action: "unlink-session"; cardId: string }
@@ -266,7 +268,7 @@ export type KanbanAction =
  */
 export type KanbanCommentAction =
   | { action: "add-comment"; cardId: string; body: string }
-  | { action: "delete-comment"; commentId: string };
+  | { action: "delete-comment"; cardId: string; commentId: string };
 
 /** Everything `POST /api/kanban` accepts. */
 export type KanbanRequest = KanbanAction | KanbanCommentAction;

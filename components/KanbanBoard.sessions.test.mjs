@@ -43,13 +43,13 @@ function setup() {
     useIsMobile: () => false,
     kanbanSessionOptions, cardsOfLane, canRestInLane, kanbanCardKey,
     kanbanDescriptionExcerpt, normalizeKanbanQuery, searchKanbanBoard,
-    window: { addEventListener: noop, removeEventListener: noop },
+    window: { addEventListener: noop, removeEventListener: noop, setTimeout: () => 1 },
     document: { addEventListener: noop, removeEventListener: noop },
     readViewport: () => ({ width: 1000, height: 800 }),
     useKanbanLaneDrag: () => ({ view: { draggingLaneId: null, dropIndex: null }, beginDrag: noop }),
     useKanbanCardDrag: () => ({ view: null, handlers: { onPointerDown: noop, onTouchMove: noop } }),
   });
-  for (const name of ["kanbanUpdateCard", "kanbanLinkCard", "kanbanUnlinkCard", "kanbanAddCard"]) {
+  for (const name of ["kanbanUpdateCard", "kanbanLinkCard", "kanbanUnlinkCard", "kanbanAddCard", "kanbanMoveCard", "kanbanDeleteCard"]) {
     context[name] = (...args) => calls.push([name, ...args]);
   }
   for (const name of ["Fragment", "KanbanIcon", "ChatIcon", "MoreIcon", "LinkIcon", "ChevronIcon", "SpinnerIcon", "GhostButton", "DropLine", "ColumnDropLine", "LaneDragGhost", "LaneConfig", "CardMenu", "SessionPicker", "KanbanSearchField", "KanbanSearchText", "KanbanSearchStyles"]) context[name] = name;
@@ -152,6 +152,49 @@ test("only a sub-agent's chip carries the sub-agent mark; an ordinary session ke
   assert.equal(chip.props["aria-label"], undefined);
   // The sub-agent profile rides along for the chip's hint (null when the relation has none).
   assert.equal(column.props.subagents.get(child.id), null);
+});
+
+test("card menu moves a card within its lane with beforeCardId and deletes it", (t) => {
+  const ui = setup();
+  t.after(() => ui.cleanup());
+  const cards = ["a", "b", "c"].map((id, index) => ({
+    ...card,
+    id,
+    number: index + 1,
+    title: id.toUpperCase(),
+    sessionId: null,
+    sessionTitle: null,
+  }));
+  const board = ui.render("KanbanBoardView", boardProps([], cards));
+  const laneColumn = one(board, (node) => node.type === ui.components.LaneColumn);
+
+  laneColumn.props.onOpenMenu(anchor, cards[0]);
+  board.flush();
+  let entries = one(board, (node) => node.type === "CardMenu").props.entries;
+  assert.equal(entries.find((entry) => entry.id === "move-up").disabled, true, "first card cannot move up");
+  const down = entries.find((entry) => entry.id === "move-down");
+  assert.equal(down.disabled, false);
+  down.onSelect();
+  assert.deepEqual(ui.calls.at(-1), ["kanbanMoveCard", "/project", "a", "work", "c"], "move down places before the card two positions later");
+
+  laneColumn.props.onOpenMenu(anchor, cards[1]);
+  board.flush();
+  entries = one(board, (node) => node.type === "CardMenu").props.entries;
+  const up = entries.find((entry) => entry.id === "move-up");
+  assert.equal(up.disabled, false);
+  up.onSelect();
+  assert.deepEqual(ui.calls.at(-1), ["kanbanMoveCard", "/project", "b", "work", "a"]);
+  const middleDown = entries.find((entry) => entry.id === "move-down");
+  assert.equal(middleDown.disabled, false);
+  middleDown.onSelect();
+  assert.deepEqual(ui.calls.at(-1), ["kanbanMoveCard", "/project", "b", "work", null], "last position uses a null anchor");
+
+  laneColumn.props.onOpenMenu(anchor, cards[2]);
+  board.flush();
+  entries = one(board, (node) => node.type === "CardMenu").props.entries;
+  assert.equal(entries.find((entry) => entry.id === "move-down").disabled, true, "last card cannot move down");
+  entries.find((entry) => entry.id === "delete").onSelect();
+  assert.deepEqual(ui.calls.at(-1), ["kanbanDeleteCard", "/project", "c"]);
 });
 
 test("Link picker offers only top-level sessions and disables the menu choice when only children exist", (t) => {

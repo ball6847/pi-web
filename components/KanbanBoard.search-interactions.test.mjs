@@ -28,7 +28,7 @@ function nodes(node) {
 }
 const component = (hook, name) => nodes(hook.result).find(node => node.type?.name === name);
 
-test("the Configure button is restored while drag, in-lane reorder and card delete stay hidden", () => {
+test("filtering disables card menu reorder but keeps Delete, Move to lane and lane configuration", () => {
   setMobile(false);
   const hook = renderHook(KanbanBoardView, props);
   const configure = nodes(hook.result).find(node => node.props?.className === "kanban-board-configure");
@@ -40,12 +40,28 @@ test("the Configure button is restored while drag, in-lane reorder and card dele
   lane.props.onOpenMenu({}, board.cards[0]);
   hook.flush();
   const entries = component(hook, "CardMenu").props.entries;
-  for (const id of ["move-up", "move-down", "delete"]) {
-    assert.equal(entries.find(e => e.id === id), undefined, `${id} is hidden`);
-  }
+  const moveUp = entries.find(e => e.id === "move-up");
+  const moveDown = entries.find(e => e.id === "move-down");
+  const remove = entries.find(e => e.id === "delete");
+  assert.ok(moveUp, "move-up renders");
+  assert.ok(moveDown, "move-down renders");
+  assert.ok(remove, "delete renders");
+  assert.equal(moveUp.disabled, true);
+  assert.equal(moveUp.disabledTitle, "kanban.searchReorderDisabled");
+  assert.equal(moveDown.disabled, true);
+  assert.equal(moveDown.disabledTitle, "kanban.searchReorderDisabled");
   assert.equal(Boolean(entries.find(e => e.id === "move-c").disabled), false);
   hook.rerender({ ...props, query: "" });
-  assert.equal(Boolean(component(hook, "CardMenu").props.entries.find(e => e.id === "move-c").disabled), false);
+  let unfiltered = component(hook, "CardMenu").props.entries;
+  assert.equal(unfiltered.find(e => e.id === "move-up").disabled, true, "the first card cannot move up");
+  assert.equal(unfiltered.find(e => e.id === "move-down").disabled, false, "the first card can move down");
+  assert.equal(Boolean(unfiltered.find(e => e.id === "move-c").disabled), false);
+  component(hook, "LaneColumn").props.onOpenMenu({}, board.cards[1]);
+  hook.flush();
+  unfiltered = component(hook, "CardMenu").props.entries;
+  assert.equal(unfiltered.find(e => e.id === "move-up").disabled, false, "the second card can move up");
+  assert.equal(unfiltered.find(e => e.id === "move-down").disabled, true, "the last card cannot move down");
+  assert.equal(unfiltered.find(e => e.id === "delete").danger, true);
   hook.unmount();
 });
 

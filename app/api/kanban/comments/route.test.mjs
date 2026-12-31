@@ -117,35 +117,17 @@ function coreComment(overrides = {}) {
   };
 }
 
-function cardRead(overrides = {}) {
+function commentsPage(overrides = {}) {
   return {
     ok: true,
-    action: "read",
     boardId: BOARD_ID,
-    card: {
-      id: "card-1",
-      number: 1,
-      key: "PIW-1",
-      title: "Card",
-      description: "Body",
-      laneId: "lane-todo",
-      deviceId: null,
-      sessionId: "session-1",
-      sessionTitle: "Session",
-      createdAt: 11,
-      updatedAt: 22,
-    },
-    lane: { id: "lane-todo", name: "Todo", description: "Ready" },
-    nextLaneId: "lane-plan",
-    currentCardId: "card-1",
-    revision: 15,
+    cardId: "card-1",
     comments: [
       coreComment(),
       coreComment({ id: "comment-2", author: "user", sessionId: null, sessionTitle: null, body: "Second", createdAt: 34 }),
     ],
-    commentCount: 4,
-    activity: [],
-    activityTotal: 0,
+    total: 4,
+    revision: 15,
     ...overrides,
   };
 }
@@ -158,14 +140,13 @@ async function getComments(project, extra = "", headers = TRUSTED) {
   return { status: response.status, body: await response.json() };
 }
 
-test("GET maps kanban-core comments, count and revision and ignores before", async (t) => {
-  const read = cardRead();
+test("GET maps a paged kanban-core comment page and forwards limit and before", async (t) => {
   const f = await fixture(t, resolveThen((request) => {
-    if (request.path === `/boards/${BOARD_ID}/cards/card-1`) return { status: 200, body: read };
+    if (request.path.startsWith(`/boards/${BOARD_ID}/cards/card-1/comments`)) return { status: 200, body: commentsPage() };
     return { status: 500, body: { ok: false, code: "internal", error: "unexpected request" } };
   }));
 
-  const result = await getComments(f.project, "&before=ignored-cursor");
+  const result = await getComments(f.project, "&limit=25&before=comment%2F9");
 
   assert.equal(result.status, 200);
   assert.deepEqual(result.body, {
@@ -179,10 +160,25 @@ test("GET maps kanban-core comments, count and revision and ignores before", asy
   });
   assert.deepEqual(f.requests.map((request) => [request.method, request.path]), [
     ["POST", "/projects/resolve"],
-    ["GET", `/boards/${BOARD_ID}/cards/card-1`],
+    ["GET", `/boards/${BOARD_ID}/cards/card-1/comments?limit=25&before=comment%2F9`],
   ]);
   assert.equal(f.requests[1].headers.authorization, `Bearer ${API_KEY}`);
-  assert.equal(f.requests.some((request) => request.path.includes("before")), false);
+});
+
+test("GET defaults the comment page limit and rejects invalid limit or before", async (t) => {
+  const f = await fixture(t, resolveThen(() => ({ status: 200, body: commentsPage() })));
+
+  const defaulted = await getComments(f.project);
+  assert.equal(defaulted.status, 200);
+  assert.equal(f.requests.at(-1).path, `/boards/${BOARD_ID}/cards/card-1/comments?limit=100`);
+
+  const requestsBefore = f.requests.length;
+  for (const extra of ["&limit=0", "&limit=101", "&limit=abc", "&before=", "&before=%20%20"]) {
+    const invalid = await getComments(f.project, extra);
+    assert.equal(invalid.status, 400, extra);
+    assert.equal(invalid.body.code, "invalid-request", extra);
+  }
+  assert.equal(f.requests.length, requestsBefore, "invalid paging never reaches kanban-core");
 });
 
 test("GET answers an empty thread for a missing board without creating it", async (t) => {

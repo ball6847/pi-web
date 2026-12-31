@@ -24,10 +24,7 @@ const MOVE_LANE_REFUSED_ERROR = "The board's rules refuse \"move-lane\" here";
 const CREATE_FOR_SESSION_REFUSED_ERROR = "The board's rules refuse \"create-card-for-session\" here";
 const ATTACH_REFUSED_ERROR = "That card cannot be attached to this session. Pick a card this session may own, in a work lane.";
 
-const UNSUPPORTED_ACTIONS: ReadonlySet<KanbanRequest["action"]> = new Set<KanbanRequest["action"]>([
-  "delete-card",
-  "delete-comment",
-]);
+const UNSUPPORTED_ACTIONS: ReadonlySet<KanbanRequest["action"]> = new Set<KanbanRequest["action"]>();
 
 export interface KanbanCoreMutationDeps {
   config?: KanbanCoreConfig;
@@ -204,10 +201,19 @@ async function applyCoreMutation(
     case "move-card": {
       const device = await resolveDeviceId(deps, runtime.apiKey);
       if (!device.ok) return device;
-      const result = await runtime.client.updateCard(boardId, action.cardId, {
+      const body: KanbanCoreUpdateCardRequest = {
         laneId: action.laneId,
         deviceId: device.deviceId,
-      });
+      };
+      if (action.beforeCardId !== undefined && action.beforeCardId !== null) body.beforeCardId = action.beforeCardId;
+      if (action.position !== undefined) body.position = action.position;
+      const result = await runtime.client.updateCard(boardId, action.cardId, body);
+      return result.ok ? { ok: true } : failureFromCore(result, runtime.apiKey);
+    }
+    case "delete-card": {
+      const device = await resolveDeviceId(deps, runtime.apiKey);
+      if (!device.ok) return device;
+      const result = await runtime.client.deleteCard(boardId, action.cardId, { deviceId: device.deviceId });
       return result.ok ? { ok: true } : failureFromCore(result, runtime.apiKey);
     }
     case "advance-card": {
@@ -261,6 +267,10 @@ async function applyCoreMutation(
         body: action.body,
         deviceId: device.deviceId,
       });
+      return result.ok ? { ok: true } : failureFromCore(result, runtime.apiKey);
+    }
+    case "delete-comment": {
+      const result = await runtime.client.deleteComment(boardId, action.cardId, action.commentId);
       return result.ok ? { ok: true } : failureFromCore(result, runtime.apiKey);
     }
     case "add-lane": {
@@ -317,7 +327,7 @@ async function applyCoreMutation(
       return result.ok ? { ok: true } : failureFromCore(result, runtime.apiKey);
     }
     default:
-      return unsupportedFailure(action.action);
+      return unsupportedFailure((action as unknown as { action?: string }).action ?? "unknown");
   }
 }
 

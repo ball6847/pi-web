@@ -43,6 +43,7 @@ import { KANBAN_LANE_INSTRUCTIONS_MAX, KANBAN_NOTICE_TEMPLATE_MAX, KANBAN_REMIND
 import {
   kanbanAddCard,
   kanbanAddLane,
+  kanbanDeleteCard,
   kanbanDeleteLane,
   kanbanEditLane,
   kanbanLinkCard,
@@ -133,6 +134,14 @@ function MoreIcon({ size = 13 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
       <circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" />
+    </svg>
+  );
+}
+
+function ChevronIcon({ direction, size = 12 }: { direction: "up" | "down"; size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {direction === "up" ? <polyline points="18 15 12 9 6 15" /> : <polyline points="6 9 12 15 18 9" />}
     </svg>
   );
 }
@@ -1946,6 +1955,36 @@ export function KanbanBoardView(props: KanbanBoardProps & { board: KanbanBoardDa
         void copyText(kanbanCardKey(board, menuCard));
       },
     });
+    // Ordering inside the lane: the keyboard and phone peer of dropping a card
+    // between two others (a drag cannot cross lanes on a phone's one-lane view).
+    const laneCards = cardsOfLane(board, menuCard.laneId);
+    const position = laneCards.findIndex((c) => c.id === menuCard.id);
+    const previous = position > 0 ? laneCards[position - 1] : null;
+    // One step down = before the card two places later; no such card = the end.
+    const twoDown = position >= 0 ? laneCards[position + 2] : undefined;
+    entries.push({
+      id: "move-up",
+      label: t("kanban.menuMoveUp"),
+      icon: <ChevronIcon direction="up" />,
+      disabled: filtering || !previous,
+      disabledTitle: filtering ? t("kanban.searchReorderDisabled") : undefined,
+      onSelect: () => {
+        if (!filtering && previous && kanbanMoveCard(projectDir, menuCard.id, menuCard.laneId, previous.id)) setHighlightFlash(menuCard.id);
+      },
+    });
+    entries.push({
+      id: "move-down",
+      label: t("kanban.menuMoveDown"),
+      icon: <ChevronIcon direction="down" />,
+      disabled: filtering || position < 0 || position >= laneCards.length - 1,
+      disabledTitle: filtering ? t("kanban.searchReorderDisabled") : undefined,
+      onSelect: () => {
+        if (!filtering && position >= 0 && position < laneCards.length - 1) {
+          kanbanMoveCard(projectDir, menuCard.id, menuCard.laneId, twoDown?.id ?? null);
+          setHighlightFlash(menuCard.id);
+        }
+      },
+    });
     // "Move to {lane}" moves the card to another lane: the board's rules gate
     // the entries — a sessionless card only rests in the backlog, a card with a
     // session never does.
@@ -1968,8 +2007,17 @@ export function KanbanBoardView(props: KanbanBoardProps & { board: KanbanBoardDa
         },
       });
     }
+    entries.push({
+      id: "delete",
+      label: t("kanban.menuDelete"),
+      danger: true,
+      onSelect: () => {
+        kanbanDeleteCard(projectDir, menuCard.id);
+        setFormFor((current) => (current?.cardId === menuCard.id ? null : current));
+      },
+    });
     return entries;
-  }, [menuCard, board, sessionIds, sessionOptions, menuFor, projectDir, t, onOpenSession, onStartSession, openForm, setHighlightFlash]);
+  }, [menuCard, board, filtering, sessionIds, sessionOptions, menuFor, projectDir, t, onOpenSession, onStartSession, openForm, setHighlightFlash]);
 
   return (
     <div

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { type KanbanActivityResponse, type KanbanFailure, type KanbanFailureCode } from "@/lib/kanban-types";
+import { KANBAN_ACTIVITY_PAGE_LIMIT, type KanbanActivityResponse, type KanbanFailure, type KanbanFailureCode } from "@/lib/kanban-types";
 import { readKanbanCoreCardActivity } from "@/lib/kanban-core-board";
 import { validateKanbanCwd } from "@/lib/kanban-cwd";
 import { isApiRequestAllowed } from "@/lib/request-security";
@@ -8,12 +8,12 @@ import { isApiRequestAllowed } from "@/lib/request-security";
 // `GET /api/kanban`: a board payload stays small and its 2.5 s poll costs one
 // `meta` row, while a history is read only when its card is open.
 //
-// GET ?cwd=<project folder>&cardId=<card>[&before=<activity id>]
-//     → { cardId, activity, total, revision } — oldest first, the newest
-//     KANBAN_ACTIVITY_PAGE_LIMIT rows, or the page just before `before` (the
-//     oldest row a client already shows). `total` counts the whole trail.
-//     A board that has none answers empty, revision 0, and is not created by
-//     reading. Nothing writes here: kanban-core derives events from board writes.
+// GET ?cwd=<project folder>&cardId=<card>[&limit=<1..50>][&before=<activity id>]
+//     → { cardId, activity, total, revision } — oldest first within the page,
+//     the newest page (or the page before `before`), `total` counting the whole
+//     trail. A board that has none answers empty, revision 0, and is not
+//     created by reading. Nothing writes here: kanban-core derives events from
+//     board writes.
 //
 // The typed refusals are the board's own (400/403/423/500, `{ error, code }`).
 
@@ -51,7 +51,34 @@ export async function GET(req: Request) {
       { status: 400 },
     );
   }
-  const result = await readKanbanCoreCardActivity(valid.cwd, cardId);
+  const rawLimit = params.get("limit");
+  let limit = KANBAN_ACTIVITY_PAGE_LIMIT;
+  if (rawLimit !== null) {
+    if (!/^\d+$/.test(rawLimit)) {
+      return NextResponse.json(
+        { error: `limit must be an integer from 1 to ${KANBAN_ACTIVITY_PAGE_LIMIT}`, code: "invalid-request" },
+        { status: 400 },
+      );
+    }
+    limit = Number(rawLimit);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > KANBAN_ACTIVITY_PAGE_LIMIT) {
+      return NextResponse.json(
+        { error: `limit must be an integer from 1 to ${KANBAN_ACTIVITY_PAGE_LIMIT}`, code: "invalid-request" },
+        { status: 400 },
+      );
+    }
+  }
+  const rawBefore = params.get("before");
+  if (rawBefore !== null && (!rawBefore.trim() || rawBefore.length > MAX_ID)) {
+    return NextResponse.json(
+      { error: `before must be a non-empty string of at most ${MAX_ID} characters`, code: "invalid-request" },
+      { status: 400 },
+    );
+  }
+  const result = await readKanbanCoreCardActivity(valid.cwd, cardId, {
+    limit,
+    ...(rawBefore === null ? {} : { before: rawBefore }),
+  });
   if (!result.ok) return failureResponse(result);
   return NextResponse.json({
     cardId,

@@ -27,7 +27,7 @@ import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security"
 //      add-card { laneId, title, description?, sessionId?, sessionTitle?, cardId? }
 //      create-card-for-session answers createdCardId, the backend-assigned card id.
 //      edit-card { cardId, title?, description? }      delete-card { cardId }
-//      move-card { cardId, laneId, beforeCardId? }   advance-card { cardId }
+//      move-card { cardId, laneId, beforeCardId? | position? } advance-card { cardId }
 //      link-session { cardId, sessionId, sessionTitle } unlink-session { cardId }
 //      create-card-for-session { sessionId, sessionTitle, laneId|null, cardId? }
 //      add-lane { name, description?, laneId? }        rename-lane { laneId, name }
@@ -36,6 +36,7 @@ import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security"
 //      delete-lane { laneId }
 //      set-card-prefix { prefix }        (the board's card key: `PIW-42`)
 //      set-notice { template?, reminderTurns? }   (the run's card line, and its repeat)
+//      add-comment { cardId, body }              delete-comment { cardId, commentId }
 //
 // Every answer that is not a board is a typed refusal `{ error, code }`, never
 // a stack: 400 invalid (the request, the folder, a rule of the board), 403 for
@@ -103,6 +104,16 @@ function optional(body: Record<string, unknown>, key: string, max: number): stri
   return value;
 }
 
+/** An optional insertion index: a non-negative integer. */
+function optionalPosition(body: Record<string, unknown>, key: string): number | undefined {
+  const value = body[key];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    throw new Invalid(`${key} must be a non-negative integer`);
+  }
+  return value;
+}
+
 /** The reminder's turn count: a whole number of turns, 0 (off) up to the cap, or null to clear. */
 function optionalTurns(body: Record<string, unknown>, key: string, max: number): number | null | undefined {
   const value = body[key];
@@ -135,13 +146,20 @@ function readAction(body: Record<string, unknown>): KanbanRequest {
     }
     case "delete-card":
       return { action: "delete-card", cardId: required(body, "cardId", MAX_ID) };
-    case "move-card":
+    case "move-card": {
+      const beforeCardId = optional(body, "beforeCardId", MAX_ID) ?? null;
+      const position = optionalPosition(body, "position");
+      if (position !== undefined && beforeCardId !== null) {
+        throw new Invalid("move-card accepts beforeCardId or position, not both");
+      }
       return {
         action: "move-card",
         cardId: required(body, "cardId", MAX_ID),
         laneId: required(body, "laneId", MAX_ID),
-        beforeCardId: optional(body, "beforeCardId", MAX_ID) ?? null,
+        beforeCardId,
+        ...(position === undefined ? {} : { position }),
       };
+    }
     case "advance-card":
       return { action: "advance-card", cardId: required(body, "cardId", MAX_ID) };
     case "link-session":
@@ -210,7 +228,11 @@ function readAction(body: Record<string, unknown>): KanbanRequest {
         body: required(body, "body", KANBAN_COMMENT_MAX),
       };
     case "delete-comment":
-      return { action: "delete-comment", commentId: required(body, "commentId", MAX_ID) };
+      return {
+        action: "delete-comment",
+        cardId: required(body, "cardId", MAX_ID),
+        commentId: required(body, "commentId", MAX_ID),
+      };
     default:
       throw new Invalid("Unknown action");
   }
