@@ -190,7 +190,7 @@ export function kanbanAttachmentNoticeLine(card: KanbanCard): string | null {
   const shown = attachments.slice(0, KANBAN_NOTICE_ATTACHMENT_LIMIT).map((attachment) => attachment.id);
   const rest = attachments.length - shown.length;
   const ids = rest > 0 ? `${shown.join(", ")}, +${rest} more (kanban read lists them)` : shown.join(", ");
-  return `Kanban: this card has ${attachments.length} image attachment(s): ${ids}. Use the kanban tool with action "read-attachment" and the attachmentId to view one.`;
+  return `Kanban: this card has ${attachments.length} image attachment(s): ${ids}. Use the kanban tool with action "read-attachment" and the attachmentId to view one; when called from codemode, pass the returned image block to \`image(result)\`.`;
 }
 
 /**
@@ -243,7 +243,8 @@ function normalSessionIsReadOnly(ctx: ExtensionContext): boolean {
 
 function toolResult(result: KanbanToolResult) {
   if (result.ok && result.action === "read-attachment") {
-    const output = {
+    const note = `Kanban attachment ${result.attachmentId}: ${result.contentType}, ${result.size} bytes, ${result.url}. Image shown.`;
+    const metadata = {
       ok: true as const,
       action: "read-attachment" as const,
       projectDir: result.projectDir,
@@ -254,11 +255,16 @@ function toolResult(result: KanbanToolResult) {
     };
     return {
       content: [
-        { type: "text" as const, text: `Kanban attachment ${result.attachmentId}: ${result.contentType}, ${result.size} bytes. Shown below.` },
+        { type: "text" as const, text: note },
         { type: "image" as const, data: result.image.data, mimeType: result.image.mimeType },
       ],
-      structuredContent: output,
-      details: output,
+      structuredContent: {
+        type: "image" as const,
+        data: result.image.data,
+        mimeType: result.image.mimeType,
+        note,
+      },
+      details: metadata,
       isError: false,
     };
   }
@@ -507,7 +513,7 @@ export function createKanbanExtension(options?: KanbanNoticeOptions): InlineExte
           + "search finds cards by literal text (title or description) and/or one laneId, returning at most `limit` compact rows (id, title, laneId, excerpt); narrow with query instead of raising limit. "
           + "read with cardId returns that one card in full, with its newest comments (bounded) and an attachments list naming description image refs and comment image attachments. "
           + "Description markdown image URLs like /boards/{boardId}/attachments/{id} are server-side attachment references, not local files. "
-          + "To see an image, call the kanban tool with action \"read-attachment\" and the attachmentId from that list; the tool returns the image itself so you can see it. "
+          + "To see an image, call the kanban tool with action \"read-attachment\" and the attachmentId from that list: a direct call returns the image so you can see it; in a codemode script, tools.kanban({ action: \"read-attachment\", attachmentId }) resolves to an image block that must be shown with image(result) — do not return the image object as text or print its base64 data. "
           + "A card is named by its key (like PIW-42, shown in every read and on the board) or its id; both work as cardId. "
           + "create requires title and defaults to an independent, sessionless Backlog card; an explicit work lane attaches it to this session. "
           + "update patches title/description/laneId; omitted fields stay unchanged, empty description clears it. Omit cardId to update your linked card. "
@@ -517,6 +523,9 @@ export function createKanbanExtension(options?: KanbanNoticeOptions): InlineExte
           + "Pass cwd (another project's repository top level) only for cross-project work: the target must be a project already open in pi-web (it has a session there or was added as a project), and read that board with the target cwd before writing, create only a sessionless Backlog card with no laneId, comment only with an explicit cardId, and update only title/description with an explicit cardId on an unlinked card; cross-project calls may not pass laneId, claim a card, or edit/move a linked card. "
           + "Use explicit lane IDs from read; same-lane updates do not reorder. Read-only sessions may read and search only. "
           + "Create is not idempotent: do not blindly retry it. For delegation, create a Backlog task and pass its cardId in the existing Agent prompt; this tool launches nothing.",
+        promptGuidelines: [
+          "For kanban read-attachment, a direct call shows the image; in a codemode script, tools.kanban({ action: \"read-attachment\", attachmentId }) resolves to an image block that must be shown with image(result). Do not return the image object as text or print its base64 data.",
+        ],
         parameters: KanbanToolParameters,
         outputSchema: KanbanToolOutputSchema,
         async execute(_toolCallId, input, signal, _onUpdate, ctx) {

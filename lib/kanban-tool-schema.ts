@@ -89,10 +89,7 @@ export const KanbanToolOutputSchema = Type.Union([
     ok: Type.Literal(true), action: StringEnum(["create", "update"] as const), projectDir: Type.String(), card: Card, lane: Lane,
     nextLaneId: NullableString, ...Position,
   }),
-  Type.Object({
-    ok: Type.Literal(true), action: Type.Literal("read-attachment"), projectDir: Type.String(),
-    attachmentId: Type.String(), contentType: Type.String(), size: Type.Number(), url: Type.String(),
-  }),
+  Type.Object({ type: Type.Literal("image"), data: Type.String(), mimeType: Type.String(), note: Type.String() }),
   Type.Object({
     ok: Type.Literal(false), code: StringEnum([
       "invalid-request", "read-only", "cwd-invalid", "cwd-denied", "cwd-not-directory",
