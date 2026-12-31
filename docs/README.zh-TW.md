@@ -22,13 +22,10 @@
 
 ### 桌面版應用程式
 
-| | 下載 | 系統需求 |
-| --- | --- | --- |
-| **Mac** | [Apple 晶片](https://github.com/agegr/pi-web/releases/latest/download/Pi-Web-macos-arm64.zip) · [Intel](https://github.com/agegr/pi-web/releases/latest/download/Pi-Web-macos-x64.zip) | macOS 13.5 或更新版本 |
-| **Windows** | [x64](https://github.com/agegr/pi-web/releases/latest/download/Pi-Web-windows-x64.zip) · [Arm64](https://github.com/agegr/pi-web/releases/latest/download/Pi-Web-windows-arm64.zip) | Windows 10 或 11 |
-
-- **Mac**：打開 zip，將 **Pi Web** 拖到「應用程式」後打開。第一次打開時，請到「系統設定 → 隱私權與安全性」按一下**強制打開**。詳見 [Pi Web for Mac](./macos-app.md)。
-- **Windows**：將 zip 解壓縮到要長期保留的資料夾（不要放在 Program Files），然後執行 **Pi Web.exe**。如果 SmartScreen 顯示「Windows 已保護您的電腦」，請按一下**其他資訊**，再按**仍要執行**，只需一次。詳見 [Pi Web for Windows](./windows-app.md)。
+| | 下載 | 系統需求 | 注意事項 |
+| --- | --- | --- | --- |
+| **Mac** | [Apple 晶片](https://github.com/agegr/pi-web/releases/latest/download/Pi-Web-macos-arm64.zip) · [Intel](https://github.com/agegr/pi-web/releases/latest/download/Pi-Web-macos-x64.zip) | macOS 13.5 或更新版本 | 拖到「應用程式」再打開。首次打開遭攔截時，到「系統設定 → 隱私權與安全性」按**強制打開**，或在終端機執行 `xattr -dr com.apple.quarantine "/Applications/Pi Web.app"`。[詳細說明](./macos-app.md) |
+| **Windows** | [x64](https://github.com/agegr/pi-web/releases/latest/download/Pi-Web-windows-x64.zip) · [Arm64](https://github.com/agegr/pi-web/releases/latest/download/Pi-Web-windows-arm64.zip) | Windows 10 或 11 | 解壓縮到要長期保留的資料夾，不要放在 Program Files。SmartScreen 提示時，按**其他資訊** → **仍要執行**。[詳細說明](./windows-app.md) |
 
 ### 透過 npm
 
@@ -96,7 +93,7 @@ PI_WEB_PASSWORD='夠長的隨機密碼' pi-web --hostname 0.0.0.0
 
 密碼並不會加密連線。若要透過網際網路存取，請使用桌面版應用程式的**手機遠端存取**（測試版；[Mac](./macos-app.md#phone-access-from-anywhere)、[Windows](./windows-app.md#phone-access-from-anywhere)）、透過反向代理伺服器使用 HTTPS，或使用 VPN；並將代理伺服器的主機名稱加入 `PI_WEB_ALLOWED_HOSTS`。
 
-使用純 HTTP 時，瀏覽器最多只會開啟六個連線，因此同時開啟許多聊天、終端機或預覽會讓請求排隊等待；請參閱 [Serving Pi Web over HTTP/2](./http2.md)。
+在不支援 Shared Worker 的瀏覽器中（部分 Android 瀏覽器），使用純 HTTP 同時開啟許多聊天、終端機或預覽會讓請求排隊等待；請參閱 [Serving Pi Web over HTTP/2](./http2.md)。
 
 ### Docker
 
@@ -129,16 +126,20 @@ npx @agegr/pi-web@latest
 - **與 pi 共用**：Pi Web 使用 pi 的 `~/.pi/agent`（或 `PI_CODING_AGENT_DIR`），因此兩者的工作階段、模型、設定和登入狀態都相同。若要共用工作階段，請在執行 pi 的同一環境中執行 Pi Web：同一台機器、容器或 WSL。
 - **檔案存取**：檔案瀏覽器只顯示 Pi Web 已知的專案資料夾，而非整個磁碟。
 - **Git worktree**：請參閱 [Worktrees in Pi Web](./worktrees.md)。
-- **擴充功能的網頁卡片**：pi 擴充功能可以將其工具呼叫和指令呈現為聊天中或側欄分頁中的卡片，在 pi CLI 中則保留原本的 TUI。試試這兩個範例，然後新增一個工作階段，它會告訴你要執行什麼：
-
-  ```bash
-  pi install npm:@agegr/pi-ask-user
-  pi install npm:@agegr/pi-tic-tac-toe
-  ```
-
-  `/ask-user-demo` 讓 Agent 在卡片中向你提出選擇題；`/tic-tac-toe` 開啟一個與 Agent 對弈的棋盤。若要自行撰寫，請參閱 [Integration Hooks](./integrations.md#web-cards-for-extension-tools-and-commands)。
-- **pi 外掛**：為 pi CLI 撰寫的外掛可直接使用。安裝方式、顯示位置，以及與終端機版本的差異，請參閱 [Using pi Plugins in Pi Web](./extensions.md)。
 - **整合掛鉤**：嵌入 Pi Web 的應用程式可以取代工作階段列的右鍵選單，伺服器端的 pi 擴充功能可以讓工作階段不因閒置而關閉；請參閱 [Integration Hooks](./integrations.md)。
+
+## 外掛
+
+Pi Web 可以直接使用 [pi 的外掛](./extensions.md)。除此之外，外掛在這裡還能做到比終端機更多的事：在聊天中或側邊分頁中顯示可操作的[網頁卡片](./integrations.md#web-cards-for-extension-tools-and-commands)。以下這些 Pi Web 自己的外掛，展示了卡片能做什麼：
+
+| 額外的能力 | 範例外掛 | 功能 |
+| --- | --- | --- |
+| 工具呼叫變成聊天中可操作的卡片 | [`npm:@agegr/pi-ask-user`](../examples/pi-ask-user/README.md) | Agent 向你提出選擇題，可以先試試 `/ask-user-demo` |
+| 你和 Agent 在聊天旁操作同一張卡片 | [`npm:@agegr/pi-tic-tac-toe`](../examples/pi-tic-tac-toe/README.md) | `/tic-tac-toe`：與 Agent 下井字棋 |
+| 側邊分頁中的 3D 畫面，即時跟隨 Agent 的狀態 | [`npm:@agegr/pi-buddy`](../examples/pi-buddy/README.md) | `/buddy`：會對 Agent 狀態做出反應的 3D 機器人 |
+| 卡片中可以有即時畫面、聲音和觸控操作 | [`npm:@agegr/pi-remote-desktop`](../examples/pi-remote-desktop/README.md) | `/desktop`：用手機檢視和控制執行 Pi Web 的電腦（Mac 或 Windows） |
+
+安裝時，在 **設定 › 外掛** 中填入表格裡的名稱，或執行 `pi install <名稱>`，然後新增一個工作階段。
 
 ## 開發
 
@@ -155,7 +156,7 @@ node_modules/.bin/tsc --noEmit
 npm run lint
 ```
 
-一般開發時請勿執行 `next build` 或 `npm run build`。它們會寫入 `.next/`，可能干擾開發伺服器；建置留到發布作業時再做。
+`npm run build` 會取代 `.next/` 裡的正式建置。如果這個目錄裡正執行著 `npm start` 的伺服器，請勿執行它。
 
 開始開發功能前，請先閱讀[貢獻指南](../CONTRIBUTING.md)，了解哪些內容在範圍內以及 pull request 檢查清單。
 

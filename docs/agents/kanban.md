@@ -1,5 +1,7 @@
 # Kanban board
 
+Files: `app/api/kanban/**`, `lib/kanban-types.ts`, `lib/kanban-shared*.ts`, `lib/kanban-cwd.ts`, `lib/kanban-core-*.ts`, `lib/kanban.ts`, `lib/kanban-extension.ts`, `lib/kanban-tool*.ts`, `lib/soft-keyboard.ts`, `hooks/useFloatingPlacement.ts`, `components/KanbanBoard.tsx`, `components/KanbanCardDetail.tsx`, `components/KanbanCardKeyChip.tsx`, `components/KanbanLaneStrip.tsx`, `lib/initial-navigation.ts`, `components/AppShell.tsx`, `components/SessionTree.tsx`, `components/NewSessionContextBar.tsx`
+
 > **Storage (kanban-core only):** the board is served by kanban-core over HTTP, configured by `KANBAN_CORE_BASE_URL` and `KANBAN_CORE_API_KEY`; a missing config is a `refused` failure (400 on routes, failure envelope on the tool). Local SQLite files and the lib/kanban-store.ts / lib/kanban-data.ts modules are gone; sections below that describe local SQLite storage, migrations, locks and pruning are historical.
 
 ## What it is
