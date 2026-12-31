@@ -23,8 +23,9 @@ import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security"
 //      empty (revision 0) and nothing is written or imported.
 // GET  ?cwd=...&revOnly=1                       → { revision }, a pure stat: no
 //      parse, no write, no pruning (the client's poll).
-// POST { cwd, action, ...payload }              → { board, revision }
+// POST { cwd, action, ...payload }              → { board, revision, createdCardId? }
 //      add-card { laneId, title, description?, sessionId?, sessionTitle?, cardId? }
+//      create-card-for-session answers createdCardId, the backend-assigned card id.
 //      edit-card { cardId, title?, description? }      delete-card { cardId }
 //      move-card { cardId, laneId, beforeCardId? }   advance-card { cardId }
 //      link-session { cardId, sessionId, sessionTitle } unlink-session { cardId }
@@ -72,7 +73,11 @@ function failureResponse(failure: KanbanFailure) {
 
 function boardResponse(result: KanbanBoardResult) {
   if (!result.ok) return failureResponse(result);
-  return NextResponse.json({ board: result.board, revision: result.revision } satisfies KanbanBoardResponse);
+  return NextResponse.json({
+    board: result.board,
+    revision: result.revision,
+    ...(result.createdCardId ? { createdCardId: result.createdCardId } : {}),
+  } satisfies KanbanBoardResponse);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

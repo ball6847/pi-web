@@ -48,7 +48,7 @@ interface MutationRuntime {
   resolver: KanbanCoreProjectResolver;
 }
 
-type CoreWriteResult = { ok: true } | KanbanFailure;
+type CoreWriteResult = { ok: true; createdCardId?: string } | KanbanFailure;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -112,6 +112,63 @@ function isUnsupportedAction(action: KanbanRequest): boolean {
   return UNSUPPORTED_ACTIONS.has(action.action);
 }
 
+async function attachSessionCard(
+  runtime: MutationRuntime,
+  boardId: string,
+  actor: { sessionId: string; sessionTitle: string },
+  pick: KanbanSessionCardPick,
+  deviceId: string,
+  refusalError: string,
+): Promise<CoreWriteResult> {
+  const title = actor.sessionTitle.trim() || actor.sessionId;
+  if ("cardId" in pick) {
+    const read = await runtime.client.getCard(boardId, pick.cardId);
+    if (!read.ok) return failureFromCore(read, runtime.apiKey);
+    const card = read.data.card;
+    if (card.sessionId !== null && card.sessionId !== actor.sessionId) {
+      return { ok: false, code: "refused", error: "Card is already linked to a session. Unlink it before linking it again." };
+    }
+    if (card.sessionId === actor.sessionId && !read.data.lane.fixed) {
+      return { ok: true };
+    }
+    if (read.data.lane.fixed) {
+      const overview = await runtime.client.getBoard(boardId);
+      if (!overview.ok) return failureFromCore(overview, runtime.apiKey);
+      const index = overview.data.lanes.findIndex((lane) => lane.id === card.laneId);
+      const next = index >= 0 ? overview.data.lanes[index + 1] : undefined;
+      if (!next) return { ok: false, code: "refused", error: refusalError };
+      const moved = await runtime.client.updateCard(boardId, card.id, {
+        laneId: next.id,
+        deviceId,
+        sessionId: actor.sessionId,
+        sessionTitle: title,
+      });
+      return moved.ok ? { ok: true } : failureFromCore(moved, runtime.apiKey);
+    }
+    const linked = await runtime.client.linkCard(boardId, card.id, {
+      deviceId,
+      sessionId: actor.sessionId,
+      sessionTitle: title,
+    });
+    return linked.ok ? { ok: true } : failureFromCore(linked, runtime.apiKey);
+  }
+  const overview = await runtime.client.getBoard(boardId, { deviceId, sessionId: actor.sessionId });
+  if (!overview.ok) return failureFromCore(overview, runtime.apiKey);
+  if (overview.data.currentCard?.sessionId === actor.sessionId) return { ok: true };
+  const requested = pick.laneId.trim();
+  const lane = overview.data.lanes.find((entry) => entry.id === requested && !entry.fixed)
+    ?? overview.data.lanes.find((entry) => !entry.fixed);
+  if (!lane) return { ok: false, code: "refused", error: refusalError };
+  const created = await runtime.client.createCard(boardId, {
+    title,
+    laneId: lane.id,
+    deviceId,
+    sessionId: actor.sessionId,
+    sessionTitle: title,
+  });
+  return created.ok ? { ok: true, createdCardId: created.data.card.id } : failureFromCore(created, runtime.apiKey);
+}
+
 async function applyCoreMutation(
   runtime: MutationRuntime,
   boardId: string,
@@ -135,7 +192,7 @@ async function applyCoreMutation(
         body.deviceId = device.deviceId;
       }
       const result = await runtime.client.createCard(boardId, body);
-      return result.ok ? { ok: true } : failureFromCore(result, runtime.apiKey);
+      return result.ok ? { ok: true, createdCardId: result.data.card.id } : failureFromCore(result, runtime.apiKey);
     }
     case "edit-card": {
       const body: KanbanCoreUpdateCardRequest = {
@@ -179,23 +236,14 @@ async function applyCoreMutation(
     case "create-card-for-session": {
       const device = await resolveDeviceId(deps, runtime.apiKey);
       if (!device.ok) return device;
-      let laneId = action.laneId !== null && action.laneId.trim() ? action.laneId : null;
-      if (laneId === null) {
-        const overview = await runtime.client.getBoard(boardId);
-        if (!overview.ok) return failureFromCore(overview, runtime.apiKey);
-        laneId = overview.data.lanes.find((lane) => !lane.fixed)?.id ?? null;
-        if (laneId === null) return { ok: false, code: "refused", error: CREATE_FOR_SESSION_REFUSED_ERROR };
-      }
-      const trimmedTitle = action.sessionTitle.trim();
-      const body: KanbanCoreCreateCardRequest = {
-        title: trimmedTitle || action.sessionId,
-        laneId,
-        deviceId: device.deviceId,
-        sessionId: action.sessionId,
-        sessionTitle: trimmedTitle ? action.sessionTitle : action.sessionId,
-      };
-      const result = await runtime.client.createCard(boardId, body);
-      return result.ok ? { ok: true } : failureFromCore(result, runtime.apiKey);
+      return attachSessionCard(
+        runtime,
+        boardId,
+        { sessionId: action.sessionId, sessionTitle: action.sessionTitle },
+        { laneId: action.laneId ?? "" },
+        device.deviceId,
+        CREATE_FOR_SESSION_REFUSED_ERROR,
+      );
     }
     case "add-comment": {
       const device = await resolveDeviceId(deps, runtime.apiKey);
@@ -225,12 +273,14 @@ export async function applyKanbanCoreMutation(
     if (!resolved.ok) return failureFromCore(resolved, runtime.apiKey);
     const written = await applyCoreMutation(runtime, resolved.data.boardId, action, deps);
     if (!written.ok) return written;
-    return await readKanbanCoreBoard(cwd, { creating: false }, {
+    const board = await readKanbanCoreBoard(cwd, { creating: false }, {
       config: runtime.config,
       client: runtime.client,
       resolver: runtime.resolver,
       ...(deps.runGit ? { runGit: deps.runGit } : {}),
     });
+    if (!board.ok || !written.createdCardId) return board;
+    return { ...board, createdCardId: written.createdCardId };
   } catch (error) {
     return internalFailure(error, runtime.apiKey);
   }
@@ -246,43 +296,26 @@ export async function attachKanbanCoreSessionCard(
   if (!runtimeResult.ok) return runtimeResult;
   const { runtime } = runtimeResult;
   try {
-    if ("cardId" in pick) {
-      const resolved = await runtime.resolver.boardForCwd(cwd, { create: false });
-      if (!resolved.ok) {
-        if (resolved.code === "board-not-found") return { ok: false, code: "refused", error: ATTACH_REFUSED_ERROR };
-        return failureFromCore(resolved, runtime.apiKey);
+    const resolved = "cardId" in pick
+      ? await runtime.resolver.boardForCwd(cwd, { create: false })
+      : await runtime.resolver.boardForCwd(cwd, { create: true });
+    if (!resolved.ok) {
+      if ("cardId" in pick && resolved.code === "board-not-found") {
+        return { ok: false, code: "refused", error: ATTACH_REFUSED_ERROR };
       }
-      const device = await resolveDeviceId(deps, runtime.apiKey);
-      if (!device.ok) return device;
-      const result = await runtime.client.linkCard(resolved.data.boardId, pick.cardId, {
-        deviceId: device.deviceId,
-        sessionId: actor.sessionId,
-        sessionTitle: actor.sessionTitle.trim() || actor.sessionId,
-      });
-      if (!result.ok) return failureFromCore(result, runtime.apiKey);
-    } else {
-      const resolved = await runtime.resolver.boardForCwd(cwd, { create: true });
-      if (!resolved.ok) return failureFromCore(resolved, runtime.apiKey);
-      const device = await resolveDeviceId(deps, runtime.apiKey);
-      if (!device.ok) return device;
-      let laneId = pick.laneId.trim() ? pick.laneId : null;
-      if (laneId === null) {
-        const overview = await runtime.client.getBoard(resolved.data.boardId);
-        if (!overview.ok) return failureFromCore(overview, runtime.apiKey);
-        laneId = overview.data.lanes.find((lane) => !lane.fixed)?.id ?? null;
-        if (laneId === null) return { ok: false, code: "refused", error: ATTACH_REFUSED_ERROR };
-      }
-      const title = actor.sessionTitle.trim() || actor.sessionId;
-      const body: KanbanCoreCreateCardRequest = {
-        title,
-        laneId,
-        deviceId: device.deviceId,
-        sessionId: actor.sessionId,
-        sessionTitle: title,
-      };
-      const result = await runtime.client.createCard(resolved.data.boardId, body);
-      if (!result.ok) return failureFromCore(result, runtime.apiKey);
+      return failureFromCore(resolved, runtime.apiKey);
     }
+    const device = await resolveDeviceId(deps, runtime.apiKey);
+    if (!device.ok) return device;
+    const attached = await attachSessionCard(
+      runtime,
+      resolved.data.boardId,
+      actor,
+      pick,
+      device.deviceId,
+      ATTACH_REFUSED_ERROR,
+    );
+    if (!attached.ok) return attached;
     return await readKanbanCoreBoard(cwd, { creating: false }, {
       config: runtime.config,
       client: runtime.client,

@@ -85,7 +85,8 @@ async function requestBoard(url: string, init?: RequestInit): Promise<KanbanBoar
   if (!board || !Array.isArray(board.lanes) || !Array.isArray(board.cards) || typeof body.revision !== "number") {
     throw new KanbanRequestError("Unexpected kanban response");
   }
-  return { board, revision: body.revision };
+  const createdCardId = typeof body.createdCardId === "string" && body.createdCardId ? body.createdCardId : undefined;
+  return { board, revision: body.revision, ...(createdCardId ? { createdCardId } : {}) };
 }
 
 async function requestRevision(cwd: string): Promise<number> {
@@ -313,7 +314,7 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function runWrite(entry: Entry, write: PendingWrite): Promise<void> {
+async function runWrite(entry: Entry, write: PendingWrite): Promise<KanbanBoardResponse | null> {
   for (;;) {
     try {
       const answer = await requestBoard(KANBAN_URL, {
@@ -326,7 +327,7 @@ async function runWrite(entry: Entry, write: PendingWrite): Promise<void> {
       entry.pending = entry.pending.filter((item) => item !== write);
       clearError(entry);
       publish(entry);
-      return;
+      return answer;
     } catch (err) {
       const code = err instanceof KanbanRequestError ? err.code : undefined;
       if (code === "session-missing" && write.attempts < SESSION_MISSING_RETRIES) {
@@ -341,18 +342,20 @@ async function runWrite(entry: Entry, write: PendingWrite): Promise<void> {
       publish(entry);
       // A request that never got an answer may still have landed: resync quietly.
       void fetchBoard(entry, false);
-      return;
+      return null;
     }
   }
 }
 
 /** Applies one action optimistically and posts it; writes of a board go out one at a time, in order. */
-function enqueue(entry: Entry, action: KanbanAction): void {
+function enqueue(entry: Entry, action: KanbanAction): Promise<KanbanBoardResponse | null> {
   const write: PendingWrite = { action, now: Date.now(), attempts: 0 };
   entry.pending = [...entry.pending, write];
   publish(entry);
   const run = () => runWrite(entry, write);
-  entry.writeChain = entry.writeChain.then(run, run);
+  const result = entry.writeChain.then(run, run);
+  entry.writeChain = result.then(() => undefined, () => undefined);
+  return result;
 }
 
 function retryBoard(key: string): void {
@@ -369,17 +372,23 @@ function retryBoard(key: string): void {
 /**
  * The shared reducers are the validation: a refusal (null) never posts and
  * nothing changes. A board that is not loaded yet cannot be validated, so
- * nothing is done. Returns the optimistic board, or null when refused.
+ * nothing is done.
  */
-function mutate(projectDir: string | null, action: KanbanAction): KanbanBoard | null {
+function startMutation(
+  projectDir: string | null,
+  action: KanbanAction,
+): { optimistic: KanbanBoard; write: Promise<KanbanBoardResponse | null> } | null {
   const entry = projectDir ? entries.get(projectDir) : undefined;
   if (!entry?.board) return null;
   const next = applyKanbanAction(entry.board, action, Date.now());
   if (!next) return null;
   // The same board back: nothing changed, nothing to post.
-  if (next === entry.board) return next;
-  enqueue(entry, action);
-  return next;
+  if (next === entry.board) return { optimistic: next, write: Promise.resolve(null) };
+  return { optimistic: next, write: enqueue(entry, action) };
+}
+
+function mutate(projectDir: string | null, action: KanbanAction): KanbanBoard | null {
+  return startMutation(projectDir, action)?.optimistic ?? null;
 }
 
 // ---------------------------------------------------------------------------
@@ -501,14 +510,21 @@ export function kanbanSetNotice(
 ): void {
   mutate(projectDir, { action: "set-notice", ...patch });
 }
-export function kanbanAddCard(
+export async function kanbanAddCard(
   projectDir: string | null,
   laneId: string,
   input: { title: string; description?: string; sessionId?: string | null; sessionTitle?: string | null },
-): KanbanCard | null {
+): Promise<KanbanCard | null> {
   const cardId = makeKanbanId();
-  const next = mutate(projectDir, { action: "add-card", laneId, ...input, cardId });
-  return next?.cards.find((card) => card.id === cardId) ?? null;
+  const started = startMutation(projectDir, { action: "add-card", laneId, ...input, cardId });
+  if (!started) return null;
+  const optimistic = started.optimistic.cards.find((card) => card.id === cardId) ?? null;
+  const answer = await started.write;
+  if (!answer) return null;
+  const createdId = answer.createdCardId ?? cardId;
+  const real = answer.board.cards.find((card) => card.id === createdId);
+  if (real) return real;
+  return optimistic ? { ...optimistic, id: createdId } : null;
 }
 export function kanbanUpdateCard(projectDir: string | null, cardId: string, patch: { title?: string; description?: string }): void {
   mutate(projectDir, { action: "edit-card", cardId, ...patch });

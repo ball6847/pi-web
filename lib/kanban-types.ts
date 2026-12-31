@@ -296,6 +296,8 @@ export const KANBAN_ACTION_NAMES: readonly KanbanActionName[] = [
 export interface KanbanBoardResponse {
   board: KanbanBoard;
   revision: number;
+  /** The real id of the card created by add-card / create-card-for-session. */
+  createdCardId?: string;
 }
 
 export type KanbanFailureCode =
@@ -314,7 +316,7 @@ export interface KanbanFailure {
   error: string;
 }
 
-export type KanbanBoardResult = { ok: true; board: KanbanBoard; revision: number } | KanbanFailure;
+export type KanbanBoardResult = { ok: true; board: KanbanBoard; revision: number; createdCardId?: string } | KanbanFailure;
 
 /**
  * What `POST /api/agent/[id]` did with a fresh composer's "Track on board" pick.

@@ -128,6 +128,25 @@ function searchBody(state) {
   };
 }
 
+function cardReadBody(state, card) {
+  const index = state.lanes.findIndex((lane) => lane.id === card.laneId);
+  const lane = state.lanes[index] ?? state.lanes[0];
+  return {
+    ok: true,
+    action: "read",
+    boardId: state.boardId,
+    card,
+    lane: { id: lane.id, name: lane.name, description: lane.description, ...(lane.fixed ? { fixed: true } : {}) },
+    nextLaneId: index >= 0 && state.lanes[index + 1] ? state.lanes[index + 1].id : null,
+    currentCardId: null,
+    revision: state.revision,
+    comments: [],
+    commentCount: 0,
+    activity: [],
+    activityTotal: 0,
+  };
+}
+
 function mutationBody(action, state, card) {
   const index = state.lanes.findIndex((lane) => lane.id === card.laneId);
   const lane = state.lanes[index] ?? state.lanes[0];
@@ -158,6 +177,25 @@ function coreServer(state) {
     }
     if (request.method === "GET" && segments.length === 3 && segments[2] === "cards") {
       return { status: 200, body: searchBody(state) };
+    }
+    if (request.method === "GET" && segments.length === 4 && segments[2] === "cards") {
+      const card = state.cards.find((entry) => entry.id === segments[3]);
+      if (!card) return { status: 422, body: { ok: false, code: "refused", error: "Card not found in this board." } };
+      return { status: 200, body: cardReadBody(state, card) };
+    }
+    if (request.method === "POST" && segments.length === 5 && segments[2] === "cards" && segments[4] === "link") {
+      const card = state.cards.find((entry) => entry.id === segments[3]);
+      if (!card) return { status: 422, body: { ok: false, code: "refused", error: "Card not found in this board." } };
+      if (card.sessionId !== null) {
+        return { status: 422, body: { ok: false, code: "refused", error: "Card is already linked to a session. Unlink it before linking it again." } };
+      }
+      const body = request.body ?? {};
+      card.deviceId = body.deviceId ?? null;
+      card.sessionId = body.sessionId ?? null;
+      card.sessionTitle = body.sessionTitle ?? null;
+      card.updatedAt += 1;
+      state.revision += 1;
+      return { status: 200, body: mutationBody("link", state, card) };
     }
     if (request.method === "POST" && segments.length === 3 && segments[2] === "cards") {
       const body = request.body ?? {};
@@ -291,6 +329,8 @@ test("POST writes supported actions to kanban-core and refuses unsupported actio
   assert.equal(created.body.board.cards.length, 1);
   assert.equal(created.body.board.cards[0].title, "Route card");
   assert.equal(created.body.board.cards[0].laneId, "lane-todo");
+  assert.equal(created.body.createdCardId, created.body.board.cards[0].id, "the route names the card the backend actually created");
+  assert.equal(created.body.createdCardId, f.state.cards[0].id);
   const createRequest = f.requests.find((request) => request.method === "POST" && request.path.startsWith(`/boards/${BOARD_ID}/cards`));
   assert.ok(createRequest);
   assert.equal(createRequest.body.title, "Route card");
@@ -305,6 +345,36 @@ test("POST writes supported actions to kanban-core and refuses unsupported actio
   });
   assert.equal(f.requests.length, requestsBeforeRefusal);
   assert.equal(f.state.cards.length, 1);
+});
+
+test("POST link-session links an unlinked card and returns the linked card state; an already-linked card is refused", async (t) => {
+  const f = await fixture(t);
+  const unlinked = { id: "card-unlinked", number: 3, key: "PIW-3", title: "Fresh", description: "", laneId: "lane-todo", deviceId: null, sessionId: null, sessionTitle: null, createdAt: 300, updatedAt: 300 };
+  const linked = { id: "card-linked", number: 4, key: "PIW-4", title: "Taken", description: "", laneId: "lane-todo", deviceId: "other-device", sessionId: "other-session", sessionTitle: "Other session", createdAt: 400, updatedAt: 400 };
+  f.state.cards.push(unlinked, linked);
+
+  const link = await post({ cwd: f.project, action: "link-session", cardId: unlinked.id, sessionId: "session-fresh", sessionTitle: "Fresh session" });
+  assert.equal(link.status, 200);
+  assert.equal(unlinked.sessionId, "session-fresh");
+  assert.equal(unlinked.sessionTitle, "Fresh session");
+  const shown = link.body.board.cards.find((card) => card.id === unlinked.id);
+  assert.equal(shown.sessionId, "session-fresh", "the refreshed board keeps the session link visible");
+  assert.equal(shown.sessionTitle, "Fresh session");
+
+  const refused = await post({ cwd: f.project, action: "link-session", cardId: linked.id, sessionId: "session-thief", sessionTitle: "Thief" });
+  assert.equal(refused.status, 400);
+  assert.equal(refused.body.code, "refused");
+  assert.match(refused.body.error, /already linked/);
+  assert.equal(linked.sessionId, "other-session", "the linked card was not stolen");
+});
+
+test("POST create-card-for-session returns the created card id", async (t) => {
+  const f = await fixture(t);
+  const created = await post({ cwd: f.project, action: "create-card-for-session", sessionId: "session-new", sessionTitle: "New session", laneId: "lane-plan" });
+  assert.equal(created.status, 200);
+  assert.equal(created.body.board.cards.length, 1);
+  assert.equal(created.body.createdCardId, created.body.board.cards[0].id);
+  assert.equal(created.body.board.cards[0].sessionId, "session-new");
 });
 
 test("route validates cwd and request shape before calling kanban-core", async (t) => {

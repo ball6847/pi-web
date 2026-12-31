@@ -227,6 +227,38 @@ test("a linked card offers open and unlink, never a second start", (t) => {
   assert.ok(all(view.result, (node) => node.type === "button" && node.props.title === "kanban.detailOpenSession")[0]);
 });
 
+test("saving a draft retargets the tab to the real card id the write answered", async (t) => {
+  const ui = setup();
+  t.after(() => ui.cleanup());
+  const created = [];
+  ui.context.kanbanAddCard = async (...args) => {
+    ui.calls.push(["kanbanAddCard", ...args]);
+    return { id: "real-card-9", title: "Draft title" };
+  };
+  const view = ui.render(boardOf([]), {
+    cardId: null,
+    draftLaneId: "lane-todo",
+    onCardCreated: (id, title) => created.push([id, title]),
+  });
+
+  const titleInput = all(view.result, (node) => node.type === "input" && node.props["aria-label"] === "kanban.cardFormTitle")[0];
+  titleInput.props.onChange({ target: { value: "Draft title" } });
+  view.flush();
+  const addButton = all(view.result, (node) => node.type === "button" && (node.props.children === "kanban.detailDraftAdd" || (Array.isArray(node.props.children) && node.props.children.includes("kanban.detailDraftAdd"))))[0];
+  assert.ok(addButton);
+  addButton.props.onClick();
+  await new Promise((resolve) => setImmediate(resolve));
+  view.flush();
+
+  assert.deepEqual(JSON.parse(JSON.stringify(ui.calls)), [[
+    "kanbanAddCard",
+    "/project",
+    "lane-todo",
+    { title: "Draft title", description: "", sessionId: null, sessionTitle: null },
+  ]]);
+  assert.deepEqual(JSON.parse(JSON.stringify(created)), [["real-card-9", "Draft title"]], "the tab follows the server's id, not the optimistic one");
+});
+
 test("the lane picker is a themed menu: every lane, the refused ones disabled with the rule", (t) => {
   const ui = setup();
   t.after(() => ui.cleanup());

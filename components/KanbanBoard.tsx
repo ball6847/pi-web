@@ -855,7 +855,7 @@ function CardForm({
         kanbanLinkCard(projectDir, initial.id, session.id, session.title);
       }
     } else {
-      kanbanAddCard(projectDir, lane.id, {
+      void kanbanAddCard(projectDir, lane.id, {
         title: trimmedTitle,
         description,
         sessionId: session?.id ?? null,

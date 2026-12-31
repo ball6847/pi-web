@@ -8,7 +8,6 @@ import {
   type KanbanCoreComment,
   type KanbanCoreFailure,
   type KanbanCoreLaneOverview,
-  type KanbanCoreSearchResult,
 } from "./kanban-core-client";
 import { resolveKanbanCoreDeviceId } from "./kanban-core-device";
 import { createKanbanCoreProjectResolver, type KanbanCoreProjectResolver } from "./kanban-core-project";
@@ -165,9 +164,8 @@ function nextCardNumber(cards: KanbanCard[]): number {
 function assembleBoard(
   projectDir: string,
   overview: KanbanCoreBoardOverview,
-  search: KanbanCoreSearchResult,
+  cards: KanbanCard[],
 ): KanbanBoardResult {
-  const cards = search.cards.map(cardFromSummary);
   return {
     ok: true,
     board: {
@@ -204,8 +202,23 @@ export async function readKanbanCoreBoard(
     if (!overview.ok) return failureFromCore(overview, runtime.apiKey);
     const search = await runtime.client.searchCards(boardId, { limit: SEARCH_LIMIT });
     if (!search.ok) return failureFromCore(search, runtime.apiKey);
+    const hydrated = await Promise.all(search.data.cards.map(async (summary) => {
+      const card = cardFromSummary(summary);
+      if (summary.linked !== true) return { ok: true as const, card };
+      const read = await runtime.client.getCard(boardId, summary.id);
+      if (!read.ok) return { ok: false as const, failure: read };
+      return {
+        ok: true as const,
+        card: { ...card, sessionId: read.data.card.sessionId, sessionTitle: read.data.card.sessionTitle },
+      };
+    }));
+    const cards: KanbanCard[] = [];
+    for (const entry of hydrated) {
+      if (!entry.ok) return failureFromCore(entry.failure, runtime.apiKey);
+      cards.push(entry.card);
+    }
     const projectDir = (await resolveProject(cwd)).projectRoot;
-    return assembleBoard(projectDir, overview.data, search.data);
+    return assembleBoard(projectDir, overview.data, cards);
   } catch (error) {
     return internalFailure(error, runtime.apiKey);
   }

@@ -598,11 +598,11 @@ export function KanbanCardDetail(props: KanbanCardDetailProps) {
     ? sessionOptions.find((option) => option.id === draftSession)?.title
     : card?.sessionId ? card.sessionTitle : null) ?? t("kanban.detailNoSession");
 
-  const createCard = () => {
+  const createCard = async () => {
     const trimmed = title.trim();
     if (!trimmed || !draftLaneEntry) return;
     const session = backlogOnly ? null : draftSession ? sessionOptions.find((option) => option.id === draftSession) ?? null : null;
-    const created = kanbanAddCard(projectDir, draftLaneEntry.id, {
+    const created = await kanbanAddCard(projectDir, draftLaneEntry.id, {
       title: trimmed,
       description,
       sessionId: session?.id ?? null,
@@ -657,7 +657,7 @@ export function KanbanCardDetail(props: KanbanCardDetailProps) {
             if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229) return;
             event.preventDefault();
             if (draft) {
-              if (canCreate) createCard();
+              if (canCreate) void createCard();
             } else {
               save();
             }
@@ -818,7 +818,7 @@ export function KanbanCardDetail(props: KanbanCardDetailProps) {
                   if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
                   event.preventDefault();
                   if (draft) {
-                    if (canCreate) createCard();
+                    if (canCreate) void createCard();
                   } else {
                     save();
                   }
@@ -854,7 +854,7 @@ export function KanbanCardDetail(props: KanbanCardDetailProps) {
                     <button
                       type="button"
                       disabled={!canCreate}
-                      onClick={createCard}
+                      onClick={() => void createCard()}
                       style={{
                         padding: "4px 12px",
                         fontSize: 11.5,
