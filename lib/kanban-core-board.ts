@@ -262,6 +262,8 @@ export async function readKanbanCoreRevision(
 export interface KanbanCoreNoticeActor {
   sessionId: string;
   deviceId?: string;
+  /** The session that delegated this child's work, resolved by the caller. */
+  delegatedFrom?: string | null;
 }
 
 export async function readKanbanCoreNoticeBoard(
@@ -290,15 +292,23 @@ export async function readKanbanCoreNoticeBoard(
     if (!overview.ok) return failureFromCore(overview, runtime.apiKey);
     const projectDir = (await resolveProject(cwd)).projectRoot;
     const current = overview.data.currentCard === null ? null : cardFromCore(overview.data.currentCard);
+    const cards: KanbanCard[] = current === null ? [] : [current];
+    const delegatedFrom = actor.delegatedFrom?.trim() ?? "";
+    if (delegatedFrom !== "") {
+      const delegated = await runtime.client.searchCards(resolved.data.boardId, { sessionId: delegatedFrom, limit: 1 });
+      if (!delegated.ok) return failureFromCore(delegated, runtime.apiKey);
+      const card = delegated.data.cards[0];
+      if (card && !cards.some((entry) => entry.id === card.id)) cards.push(cardFromSummary(card));
+    }
     const notice = noticeFromOverview(overview.data);
     return {
       ok: true,
       board: {
         projectDir,
         lanes: overview.data.lanes.map(laneFromOverview),
-        cards: current === null ? [] : [current],
+        cards,
         cardPrefix: overview.data.cardPrefix,
-        nextCardNumber: current === null ? 1 : current.number + 1,
+        nextCardNumber: nextCardNumber(cards),
         cardPrefixAliases: [],
         ...(notice ? { notice } : {}),
       },

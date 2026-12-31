@@ -2,6 +2,7 @@ import type { ExtensionContext, InlineExtension } from "@earendil-works/pi-codin
 import { readKanbanCoreNoticeBoard } from "./kanban-core-board";
 import { executeKanbanCoreToolRequest } from "./kanban-core-tool";
 import { cardForSession, kanbanBoardNotice, KANBAN_DELEGATED_NOTICE_TEMPLATE, kanbanNoticeValues, renderKanbanNoticeTemplate } from "./kanban-shared";
+import { readSessionDelegatedFrom } from "./session-reader";
 import { parseKanbanToolRequest, type KanbanToolResult } from "./kanban-tool-domain";
 import { KanbanToolOutputSchema, KanbanToolParameters } from "./kanban-tool-schema";
 import { isReadOnlySelection } from "./mcp-read-only-policy";
@@ -298,19 +299,34 @@ async function cardNoticeForRun(ctx: ExtensionContext, memory: NoticeMemory, del
   return noticeForSession(ctx, memory, delegatedCard);
 }
 
+async function noticeDelegatedFrom(sessionId: string): Promise<string | null> {
+  const trimmed = (await readSessionDelegatedFrom(sessionId))?.trim();
+  return trimmed ? trimmed : null;
+}
+
 /**
  * The session's own card, or one this session was explicitly delegated: never
  * the caller's card by inheritance. The store checks that `delegatedFrom` is
  * the real caller before a child can act on a card it does not own.
  */
-function noticeCard(snapshot: KanbanBoardResult, sessionId: string): { card: KanbanCard | null; delegated: boolean } {
+function noticeCard(
+  snapshot: KanbanBoardResult,
+  sessionId: string,
+  delegatedFrom: string | null,
+): { card: KanbanCard | null; delegated: boolean } {
   if (!snapshot.ok) return { card: null, delegated: false };
   const own = cardForSession(snapshot.board, sessionId);
-  return { card: own, delegated: false };
+  if (own) return { card: own, delegated: false };
+  if (delegatedFrom === null) return { card: null, delegated: false };
+  const delegated = cardForSession(snapshot.board, delegatedFrom);
+  return { card: delegated, delegated: delegated !== null };
 }
 
-function readNoticeBoard(ctx: ExtensionContext): Promise<KanbanBoardResult> {
-  return readKanbanCoreNoticeBoard(ctx.cwd, { sessionId: ctx.sessionManager.getSessionId() });
+function readNoticeBoard(ctx: ExtensionContext, delegatedFrom: string | null): Promise<KanbanBoardResult> {
+  return readKanbanCoreNoticeBoard(ctx.cwd, {
+    sessionId: ctx.sessionManager.getSessionId(),
+    ...(delegatedFrom === null ? {} : { delegatedFrom }),
+  });
 }
 
 async function noticeForSession(
@@ -318,14 +334,15 @@ async function noticeForSession(
   memory: NoticeMemory,
   delegatedCard: boolean,
 ) {
-  const snapshot = await readNoticeBoard(ctx);
-  if (!snapshot.ok) return undefined;
   const sessionId = ctx.sessionManager.getSessionId();
+  const delegatedFrom = delegatedCard ? await noticeDelegatedFrom(sessionId) : null;
+  const snapshot = await readNoticeBoard(ctx, delegatedFrom);
+  if (!snapshot.ok) return undefined;
   const context = contextEntries(ctx);
   const prior = priorState(ctx, memory, sessionId, context);
   const resolved = delegatedCard
-    ? noticeCard(snapshot, sessionId)
-    : { card: snapshot.ok ? cardForSession(snapshot.board, sessionId) : null, delegated: false };
+    ? noticeCard(snapshot, sessionId, delegatedFrom)
+    : { card: cardForSession(snapshot.board, sessionId), delegated: false };
   const card = resolved.card;
   const boardNotice = kanbanBoardNotice(snapshot.board);
   // An owner-facing line is wrong for a delegated child: it names the wrong
