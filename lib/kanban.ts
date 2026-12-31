@@ -927,7 +927,7 @@ export function useKanbanCardComments(projectDir: string | null, cardId: string 
 }
 
 /** Posts one comment write, adopts the answered board (whose revision moved), then refreshes the thread. */
-async function postComment(projectDir: string, cardId: string, action: { action: "add-comment"; body: string; attachmentIds?: string[] } | { action: "delete-comment"; commentId: string }): Promise<void> {
+async function postComment(projectDir: string, cardId: string, action: { action: "add-comment"; body: string; attachmentIds?: string[] } | { action: "delete-comment"; commentId: string }): Promise<boolean> {
   try {
     const answer = await requestBoard(KANBAN_URL, {
       method: "POST",
@@ -944,9 +944,10 @@ async function postComment(projectDir: string, cardId: string, action: { action:
     entry.status = "error";
     entry.error = errorMessage(err);
     publishComments(entry);
-    return;
+    return false;
   }
   await fetchComments(projectDir, cardId, null);
+  return true;
 }
 
 /** A person's note on a card. The server stamps the author (`user`) and the time. */
@@ -955,9 +956,9 @@ export function kanbanAddCardComment(
   cardId: string | null,
   body: string,
   attachmentIds?: string[],
-): void {
-  if (!projectDir || !cardId || !body.trim()) return;
-  void postComment(projectDir, cardId, {
+): Promise<boolean> {
+  if (!projectDir || !cardId || !body.trim()) return Promise.resolve(false);
+  return postComment(projectDir, cardId, {
     action: "add-comment",
     body: body.trim(),
     ...(attachmentIds === undefined ? {} : { attachmentIds }),

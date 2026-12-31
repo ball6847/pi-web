@@ -8,6 +8,7 @@ import {
   KANBAN_ATTACHMENT_MAX_BYTES,
   resolveKanbanAttachmentProxyUrl,
 } from "@/lib/kanban-attachments";
+import type { KanbanAttachment } from "@/lib/kanban-types";
 
 export interface KanbanMarkdownEditorLabels {
   write: string;
@@ -229,11 +230,7 @@ function EditorIcon({ kind }: { kind: IconKind }) {
   }
 }
 
-interface UploadedAttachment {
-  url: string;
-}
-
-async function uploadKanbanImage(projectDir: string, file: File): Promise<UploadedAttachment> {
+export async function uploadKanbanImage(projectDir: string, file: File): Promise<KanbanAttachment> {
   const response = await fetch(`/api/kanban/attachments?cwd=${encodeURIComponent(projectDir)}`, {
     method: "POST",
     headers: { "Content-Type": file.type },
@@ -251,13 +248,29 @@ async function uploadKanbanImage(projectDir: string, file: File): Promise<Upload
       : `HTTP ${response.status}`;
     throw new Error(message);
   }
-  const attachment = typeof body === "object" && body !== null
-    ? (body as { attachment?: { url?: unknown } }).attachment
+  const raw = typeof body === "object" && body !== null
+    ? (body as { attachment?: unknown }).attachment
     : undefined;
-  if (!attachment || typeof attachment.url !== "string" || !attachment.url) {
+  if (typeof raw !== "object" || raw === null) {
     throw new Error("Unexpected upload response");
   }
-  return { url: attachment.url };
+  const attachment = raw as Record<string, unknown>;
+  if (
+    typeof attachment.id !== "string" || !attachment.id
+    || typeof attachment.boardId !== "string" || !attachment.boardId
+    || typeof attachment.contentType !== "string" || !attachment.contentType
+    || typeof attachment.size !== "number"
+    || typeof attachment.url !== "string" || !attachment.url
+  ) {
+    throw new Error("Unexpected upload response");
+  }
+  return {
+    id: attachment.id,
+    boardId: attachment.boardId,
+    contentType: attachment.contentType,
+    size: attachment.size,
+    url: attachment.url,
+  };
 }
 
 export function KanbanMarkdownEditor({
@@ -348,7 +361,7 @@ export function KanbanMarkdownEditor({
   const resolvedPlaceholder = placeholder ?? text.placeholder;
 
   return (
-    <div style={FIELD_STYLE}>
+    <div style={FIELD_STYLE} className="kanban-markdown-editor">
       <div style={HEAD_STYLE}>
         <div role="tablist" style={TABS_STYLE}>
           <button
@@ -358,6 +371,7 @@ export function KanbanMarkdownEditor({
             disabled={disabled}
             onClick={() => setPreview(false)}
             style={tabStyle(!preview)}
+            className="kanban-markdown-editor-tab"
           >
             {text.write}
           </button>
@@ -368,6 +382,7 @@ export function KanbanMarkdownEditor({
             disabled={disabled}
             onClick={() => setPreview(true)}
             style={tabStyle(preview)}
+            className="kanban-markdown-editor-tab"
           >
             {text.preview}
           </button>
@@ -384,6 +399,7 @@ export function KanbanMarkdownEditor({
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => wrapSelection(action.before, action.after, action.fallback)}
                 style={TOOL_BUTTON_STYLE}
+                className="kanban-markdown-editor-tool"
               >
                 <EditorIcon kind={action.id} />
               </button>
@@ -397,6 +413,7 @@ export function KanbanMarkdownEditor({
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => fileRef.current?.click()}
               style={TOOL_BUTTON_STYLE}
+              className="kanban-markdown-editor-tool"
             >
               <EditorIcon kind="image" />
             </button>
@@ -453,6 +470,7 @@ export function KanbanMarkdownEditor({
           placeholder={resolvedPlaceholder}
           aria-label={ariaLabel ?? resolvedPlaceholder}
           disabled={disabled}
+          className="kanban-markdown-editor-input"
           onChange={(event) => commitValue(event.target.value)}
           onKeyDown={(event) => {
             if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey) || !onSubmit) return;
