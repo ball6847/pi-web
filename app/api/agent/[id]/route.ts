@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { resolveSessionPath } from "@/lib/session-reader";
-import { startRpcSession, getRpcSession, evictStaleRpcSession, setRpcSessionTools } from "@/lib/rpc-manager";
+import { startRpcSession, getRpcSession, evictStaleRpcSession, setRpcSessionAgent, setRpcSessionTools } from "@/lib/rpc-manager";
 import { attachKanbanCoreSessionCard } from "@/lib/kanban-core-mutations";
 import { shortenText } from "@/lib/text-cut";
 import type { KanbanAttachOutcome } from "@/lib/kanban-types";
@@ -96,6 +96,18 @@ export async function POST(
         return NextResponse.json({ error: "Session not found" }, { status: 404 });
       }
       const changed = await setRpcSessionTools(id, filePath, toolNames);
+      return NextResponse.json({
+        success: true,
+        data: { sessionId: changed.sessionId, recreated: changed.recreated },
+      });
+    }
+    if (body.type === "set_agent") {
+      if (!Object.hasOwn(body, "agent")) throw refusal("agent is required", 400);
+      const filePath = existing?.sessionFile || await resolveSessionPath(id) || undefined;
+      if (!existing?.isAlive() && !filePath) {
+        return NextResponse.json({ error: "Session not found" }, { status: 404 });
+      }
+      const changed = await setRpcSessionAgent(id, filePath, body.agent);
       return NextResponse.json({
         success: true,
         data: { sessionId: changed.sessionId, recreated: changed.recreated },

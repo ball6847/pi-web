@@ -663,11 +663,10 @@ test("renders the fresh composer Agent dropdown instead of the tool preset menu"
 
   assert.match(html, /title="Change agent: From settings"/);
   assert.match(html, /aria-label="Change agent"/);
+  assert.match(html, /aria-haspopup="menu"/);
+  assert.match(html, /aria-expanded="false"/);
   assert.match(html, />From settings<\/span>/);
   assert.doesNotMatch(html, /Change tool preset/);
-  const source = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
-  assert.match(source, /agent\.kind === "builtin"/);
-  assert.match(source, /onAgentChange\?\.\(agent\.id\)/);
 });
 
 test("renders a selected custom agent label in the Agent dropdown", () => {
@@ -708,8 +707,12 @@ test("shows an active custom agent label on an existing session instead of a too
       }),
     ),
   );
-  assert.match(html, /title="Change tool preset: QA Engineer"/);
+  assert.match(html, /title="Agent: QA Engineer"/);
+  assert.match(html, /aria-label="Agent: QA Engineer"/);
+  assert.match(html, /disabled=""/);
   assert.match(html, />QA Engineer<\/span>/);
+  assert.doesNotMatch(html, /Change tool preset/);
+  assert.doesNotMatch(html, /Change agent/);
   assert.doesNotMatch(html, />configured<\/span>/);
 });
 

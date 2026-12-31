@@ -36,6 +36,8 @@ test("POST /api/agent/new rejects invalid, unknown and chat-only custom agents b
   await writeFile(join(testAgentDir, "preset.jsonc"), `{
     "presets": {
       "empty": { "tools": [], "instructions": "Chat only instructions." },
+      "bad-tools": { "tools": ["read", 42] },
+      "unsupported": { "instructions": "Ignored model.", "model": "x/y" },
     },
   }`);
 
@@ -45,6 +47,8 @@ test("POST /api/agent/new rejects invalid, unknown and chat-only custom agents b
     ["preset:missing", /Unknown agent: preset:missing/],
     ["builtin:missing", /Unknown agent: builtin:missing/],
     ["preset:empty", /cannot be chat-only/],
+    ["preset:bad-tools", /tools must be an array of strings/],
+    ["preset:unsupported", /unsupported preset field/],
   ]) {
     const response = await POST(request({ cwd, type: "ensure_session", agent }));
     assert.equal(response.status, 400, String(agent));

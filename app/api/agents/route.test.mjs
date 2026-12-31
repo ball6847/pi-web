@@ -36,6 +36,8 @@ test("GET /api/agents validates cwd and returns built-ins plus configured custom
     "presets": {
       "orchestrator": { "instructions": "Hidden instructions." },
       "all": { "tools": ["read", "edit", "write", "bash", "grep", "find", "ls"] },
+      "empty": { "tools": [] },
+      "bad-tools": { "tools": ["read", 3] },
     },
   }`);
   await writeFile(join(testAgentDir, "agents", "qa.md"), `---
@@ -44,6 +46,12 @@ description: Reviews tests
 tools: read, grep
 ---
 Profile instructions stay hidden.
+`);
+  await writeFile(join(testAgentDir, "agents", "replace.md"), `---
+prompt_mode: replace
+tools: read
+---
+Unsupported replace profile.
 `);
 
   const response = await GET(new Request(`http://localhost/api/agents?cwd=${encodeURIComponent(cwd)}`));
@@ -58,6 +66,9 @@ Profile instructions stay hidden.
     body.agents.filter((agent) => agent.kind === "custom").map((agent) => agent.id),
     ["preset:orchestrator", "preset:all", "profile:qa"],
   );
+  assert.equal(body.agents.some((agent) => agent.id === "preset:empty"), false);
+  assert.equal(body.agents.some((agent) => agent.id === "preset:bad-tools"), false);
+  assert.equal(body.agents.some((agent) => agent.id === "profile:replace"), false);
   const qa = body.agents.find((agent) => agent.id === "profile:qa");
   assert.deepEqual(qa, {
     id: "profile:qa",

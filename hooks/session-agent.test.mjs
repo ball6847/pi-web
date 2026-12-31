@@ -111,3 +111,68 @@ test("fresh composer agent selection saves the custom preference and sends agent
   assert.equal(getPreferredCustomAgent("/project", storage), null);
   fresh.unmount();
 });
+
+test("keeps a saved custom agent preference through agent-list failures and clears it only after a successful list omits it", async (t) => {
+  const savedWindow = globalThis.window;
+  const savedDocument = globalThis.document;
+  const savedFetch = globalThis.fetch;
+  const savedEventSource = globalThis.EventSource;
+  const values = new Map([["pi-web:session-agent-by-project", JSON.stringify({ "/project": "preset:orchestrator" })]]);
+  const storage = {
+    getItem(key) { return values.get(key) ?? null; },
+    setItem(key, value) { values.set(key, value); },
+  };
+  globalThis.document = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  globalThis.window = Object.assign(new EventTarget(), { localStorage: storage });
+  globalThis.EventSource = class {
+    readyState = 0;
+    onmessage = null;
+    onerror = null;
+    constructor(url) { this.url = url; }
+    close() { this.readyState = 2; }
+  };
+  let agentsReply = json({ error: "unavailable" }, 503);
+  globalThis.fetch = async (url) => {
+    if (url.startsWith("/api/agents")) return agentsReply;
+    if (url.startsWith("/api/models")) return json({ models: {}, modelList: [] });
+    return json({});
+  };
+  const hooks = [];
+  t.after(() => {
+    for (const hook of hooks) hook.unmount();
+    globalThis.fetch = savedFetch;
+    globalThis.EventSource = savedEventSource;
+    if (savedWindow === undefined) delete globalThis.window; else globalThis.window = savedWindow;
+    if (savedDocument === undefined) delete globalThis.document; else globalThis.document = savedDocument;
+  });
+
+  const offline = renderHook(useAgentSession, {
+    session: null,
+    newSessionCwd: "/project",
+    newSessionDraftKey: "new:draft-offline",
+    t: (key) => key,
+  });
+  hooks.push(offline);
+  await settle();
+  offline.flush();
+  assert.equal(getPreferredCustomAgent("/project", storage), "preset:orchestrator");
+  assert.equal(offline.result.selectedAgentId, "preset:orchestrator");
+  offline.unmount();
+
+  agentsReply = json({
+    agents: [
+      { id: "builtin:configured", name: "configured", label: "From settings", description: "Follow settings", kind: "builtin", source: "builtin", toolPreset: "configured", hasInstructions: false },
+    ],
+  });
+  const online = renderHook(useAgentSession, {
+    session: null,
+    newSessionCwd: "/project",
+    newSessionDraftKey: "new:draft-online",
+    t: (key) => key,
+  });
+  hooks.push(online);
+  await settle();
+  online.flush();
+  assert.equal(getPreferredCustomAgent("/project", storage), null);
+  assert.equal(online.result.selectedAgentId, "builtin:configured");
+});

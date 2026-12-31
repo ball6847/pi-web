@@ -1,7 +1,9 @@
 import { existsSync, readFileSync } from "fs";
 import { join } from "path";
 import { getAgentDir, type SessionManager } from "@earendil-works/pi-coding-agent";
-import { listSubagentProfiles } from "./subagents";
+import { listSubagentProfiles, type SubagentProfile } from "./subagents";
+import { parseFrontmatter } from "./frontmatter";
+import { refusal } from "./errors";
 import { PRESET_FULL } from "./tool-presets";
 import type { SessionEntry } from "./types";
 import {
@@ -25,14 +27,17 @@ export { builtinSessionAgentSummaries, sessionAgentLabel } from "./session-agent
 
 export const SESSION_AGENT_TYPE = "pi-web:agent";
 
-const BUILTIN_TOOL_NAMES = new Set(PRESET_FULL);
-
 export interface SessionAgentEntryData {
   version: 1;
   id: string;
   name: string;
   source: SessionAgentSource;
   instructions?: string;
+}
+
+export interface ClearedSessionAgentEntryData {
+  version: 1;
+  cleared: true;
 }
 
 export interface SessionAgentLookupOptions {
@@ -146,6 +151,8 @@ export function parsePresetJsonc(source: string): unknown {
   }
 }
 
+const BUILTIN_TOOL_NAMES = new Set(PRESET_FULL);
+
 function filterBuiltinTools(values: readonly unknown[]): string[] {
   const tools: string[] = [];
   const seen = new Set<string>();
@@ -159,36 +166,76 @@ function filterBuiltinTools(values: readonly unknown[]): string[] {
   return tools;
 }
 
-function presetAgentsFromValue(value: unknown): SessionAgentDefinition[] {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return [];
-  const presets = (value as { presets?: unknown }).presets;
-  if (typeof presets !== "object" || presets === null || Array.isArray(presets)) return [];
-  const agents: SessionAgentDefinition[] = [];
-  for (const [rawName, rawPreset] of Object.entries(presets)) {
-    const name = rawName.trim();
-    if (!name) continue;
-    if (typeof rawPreset !== "object" || rawPreset === null || Array.isArray(rawPreset)) continue;
-    const preset = rawPreset as Record<string, unknown>;
-    const instructions = nonblankString(preset.instructions);
-    const tools = Object.hasOwn(preset, "tools") && Array.isArray(preset.tools)
-      ? filterBuiltinTools(preset.tools)
-      : undefined;
-    const description = nonblankString(preset.description)?.trim() || "Custom agent preset";
-    agents.push({
+interface PresetEntry {
+  name: string;
+  definition?: SessionAgentDefinition;
+  rejection?: string;
+}
+
+interface CustomAgentCatalog {
+  agents: SessionAgentDefinition[];
+  rejected: Map<string, string>;
+}
+
+const PRESET_KEYS = new Set(["description", "instructions", "tools"]);
+
+function presetTools(preset: Record<string, unknown>): { tools?: string[]; rejection?: string } {
+  if (!Object.hasOwn(preset, "tools")) return {};
+  const raw = preset.tools;
+  if (!Array.isArray(raw) || raw.some((value) => typeof value !== "string")) {
+    return { rejection: "tools must be an array of strings" };
+  }
+  const tools = filterBuiltinTools(raw);
+  if (tools.length === 0) {
+    return { rejection: "custom agent cannot be chat-only or use only unsupported tools" };
+  }
+  return { tools };
+}
+
+function presetEntry(rawName: string, rawPreset: unknown): PresetEntry | undefined {
+  const name = rawName.trim();
+  if (!name) return undefined;
+  if (typeof rawPreset !== "object" || rawPreset === null || Array.isArray(rawPreset)) {
+    return { name, rejection: "preset must be an object" };
+  }
+  const preset = rawPreset as Record<string, unknown>;
+  const unsupported = Object.keys(preset).find((key) => !PRESET_KEYS.has(key));
+  if (unsupported) return { name, rejection: `unsupported preset field "${unsupported}"` };
+  if (Object.hasOwn(preset, "instructions") && typeof preset.instructions !== "string") {
+    return { name, rejection: "instructions must be a string" };
+  }
+  if (Object.hasOwn(preset, "description") && typeof preset.description !== "string") {
+    return { name, rejection: "description must be a string" };
+  }
+  const parsedTools = presetTools(preset);
+  if (parsedTools.rejection) return { name, rejection: parsedTools.rejection };
+  const instructions = nonblankString(preset.instructions);
+  const description = nonblankString(preset.description)?.trim() || "Custom agent preset";
+  return {
+    name,
+    definition: {
       id: `preset:${name}`,
       name,
       label: sessionAgentLabel(name),
       description,
       kind: "custom",
       source: "preset",
-      ...(tools !== undefined ? { tools } : {}),
+      ...(parsedTools.tools !== undefined ? { tools: parsedTools.tools } : {}),
       ...(instructions !== undefined ? { instructions } : {}),
-    });
-  }
-  return agents;
+    },
+  };
 }
 
-function readPresetAgents(agentDir: string): SessionAgentDefinition[] {
+function presetAgentsFromValue(value: unknown): PresetEntry[] {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return [];
+  const presets = (value as { presets?: unknown }).presets;
+  if (typeof presets !== "object" || presets === null || Array.isArray(presets)) return [];
+  return Object.entries(presets)
+    .map(([rawName, rawPreset]) => presetEntry(rawName, rawPreset))
+    .filter((entry): entry is PresetEntry => entry !== undefined);
+}
+
+function readPresetAgents(agentDir: string): PresetEntry[] {
   const filePath = join(agentDir, "preset.jsonc");
   try {
     if (!existsSync(filePath)) return [];
@@ -198,35 +245,128 @@ function readPresetAgents(agentDir: string): SessionAgentDefinition[] {
   }
 }
 
-function profileAgents(cwd: string, presetNames: ReadonlySet<string>): SessionAgentDefinition[] {
+function rawProfileMetadata(profile: SubagentProfile): Record<string, unknown> | null {
+  if (!profile.filePath) return null;
+  try {
+    const { data } = parseFrontmatter(readFileSync(profile.filePath, "utf8"));
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+function allowedRawValue(value: unknown, allowList: boolean): boolean {
+  if (typeof value === "boolean") return true;
+  if (typeof value === "string") return true;
+  if (!Array.isArray(value)) return false;
+  if (!allowList) return false;
+  return value.every((item) => typeof item === "string");
+}
+
+function rawProfileRejection(raw: Record<string, unknown> | null): string | undefined {
+  if (!raw) return undefined;
+  if (Object.hasOwn(raw, "prompt_mode") && raw.prompt_mode !== "append") {
+    return "prompt_mode must be append";
+  }
+  for (const key of ["skills", "extensions"]) {
+    if (Object.hasOwn(raw, key) && !allowedRawValue(raw[key], true)) {
+      return `${key} must be a boolean, string, or string list`;
+    }
+  }
+  for (const key of ["load_skills", "load_extensions"]) {
+    if (Object.hasOwn(raw, key) && !allowedRawValue(raw[key], false)) {
+      return `${key} must be a boolean or string`;
+    }
+  }
+  for (const key of ["codemode", "mcp"]) {
+    if (!Object.hasOwn(raw, key)) continue;
+    const value = raw[key];
+    if (value !== false && value !== "off" && value !== "none" && value !== null && value !== undefined) {
+      return `${key} is not supported`;
+    }
+  }
+  if (Object.hasOwn(raw, "model") && nonblankString(raw.model)) return "model is not supported";
+  if (Object.hasOwn(raw, "thinking") && raw.thinking !== null && raw.thinking !== undefined && raw.thinking !== "") {
+    return "thinking is not supported";
+  }
+  if (Object.hasOwn(raw, "tools")) {
+    const tools = raw.tools;
+    if (Array.isArray(tools)) {
+      if (tools.some((item) => typeof item !== "string")) return "tools must be strings";
+      if (tools.length === 0) return "custom agent cannot be chat-only or use only unsupported tools";
+    } else if (typeof tools === "string") {
+      if (!tools.trim()) return "tools must not be empty";
+    } else {
+      return "tools must be a string or an array of strings";
+    }
+  }
+  return undefined;
+}
+
+function profileRejectionReason(profile: SubagentProfile, raw: Record<string, unknown> | null): string | undefined {
+  if (profile.promptMode !== "append") return "prompt_mode replace is not supported";
+  if (profile.loadSkills || profile.skills !== undefined) return "skills are not supported";
+  if (profile.loadExtensions || profile.extensions !== undefined) return "extensions are not supported";
+  if ((profile.extensionTools?.length ?? 0) > 0 || (profile.disallowedExtensionTools?.length ?? 0) > 0) {
+    return "extension tool selectors are not supported";
+  }
+  if (profile.codemode && profile.codemode !== "off") return "codemode is not supported";
+  if (profile.mcp && profile.mcp !== "off") return "mcp is not supported";
+  if (profile.model) return "model is not supported";
+  if (profile.thinking) return "thinking is not supported";
+  if (profile.maxTurns !== undefined) return "max_turns is not supported";
+  if (profile.inheritContext) return "inherit_context is not supported";
+  if (profile.runInBackground) return "run_in_background is not supported";
+  if (profile.isolation !== undefined) return "isolation is not supported";
+  if (profile.persistSession !== undefined) return "persist_session is not supported";
+  const rawReason = rawProfileRejection(raw);
+  if (rawReason) return rawReason;
+  if (filterBuiltinTools(profile.tools).length === 0) {
+    return "custom agent cannot be chat-only or use only unsupported tools";
+  }
+  return undefined;
+}
+
+function profileAgent(profile: SubagentProfile): SessionAgentDefinition {
+  const name = profile.name.trim();
+  const instructions = nonblankString(profile.systemPrompt);
+  const tools = filterBuiltinTools(profile.tools);
+  const label = nonblankString(profile.displayName)?.trim() || sessionAgentLabel(name);
+  const description = nonblankString(profile.description)?.trim() || label;
+  return {
+    id: `profile:${name}`,
+    name,
+    label,
+    description,
+    kind: "custom",
+    source: "profile",
+    tools,
+    ...(instructions !== undefined ? { instructions } : {}),
+  };
+}
+
+function customAgentCatalog(cwd: string, options: SessionAgentLookupOptions = {}): CustomAgentCatalog {
+  const agentDir = options.agentDir ?? getAgentDir();
+  const presets = readPresetAgents(agentDir);
+  const presetNames = new Set(presets.map((entry) => entry.name.toLowerCase()));
   const agents: SessionAgentDefinition[] = [];
+  const rejected = new Map<string, string>();
+  for (const preset of presets) {
+    if (preset.definition) agents.push(preset.definition);
+    else if (preset.rejection) rejected.set(`preset:${preset.name}`, preset.rejection);
+  }
   for (const profile of listSubagentProfiles(cwd)) {
     if (profile.scope === "builtin" || !profile.enabled) continue;
     const name = profile.name.trim();
     if (!name || presetNames.has(name.toLowerCase())) continue;
-    const instructions = nonblankString(profile.systemPrompt);
-    const tools = filterBuiltinTools(profile.tools);
-    const label = nonblankString(profile.displayName)?.trim() || sessionAgentLabel(name);
-    const description = nonblankString(profile.description)?.trim() || label;
-    agents.push({
-      id: `profile:${name}`,
-      name,
-      label,
-      description,
-      kind: "custom",
-      source: "profile",
-      tools,
-      ...(instructions !== undefined ? { instructions } : {}),
-    });
+    const reason = profileRejectionReason(profile, rawProfileMetadata(profile));
+    if (reason) {
+      rejected.set(`profile:${name}`, reason);
+      continue;
+    }
+    agents.push(profileAgent(profile));
   }
-  return agents;
-}
-
-function customAgents(cwd: string, options: SessionAgentLookupOptions = {}): SessionAgentDefinition[] {
-  const agentDir = options.agentDir ?? getAgentDir();
-  const presets = readPresetAgents(agentDir);
-  const presetNames = new Set(presets.map((agent) => agent.name.toLowerCase()));
-  return [...presets, ...profileAgents(cwd, presetNames)];
+  return { agents, rejected };
 }
 
 function summarizeAgent(agent: SessionAgentDefinition): SessionAgentSummary {
@@ -246,7 +386,7 @@ function summarizeAgent(agent: SessionAgentDefinition): SessionAgentSummary {
 export function listSessionAgents(cwd: string, options: SessionAgentLookupOptions = {}): SessionAgentSummary[] {
   return [
     ...builtinSessionAgentSummaries(),
-    ...customAgents(cwd, options).map(summarizeAgent),
+    ...customAgentCatalog(cwd, options).agents.map(summarizeAgent),
   ];
 }
 
@@ -262,16 +402,23 @@ export function resolveSessionAgent(
   if (!match) return undefined;
   const [, source, name] = match;
   if (!name.trim() || name !== name.trim()) return undefined;
-  const agent = customAgents(cwd, options).find((candidate) => candidate.source === source && candidate.name === name);
-  return agent
-    ? { ...resolvedAgent(agent), ...(agent.tools !== undefined ? { tools: [...agent.tools] } : {}) }
-    : undefined;
+  const catalog = customAgentCatalog(cwd, options);
+  const agent = catalog.agents.find((candidate) => candidate.source === source && candidate.name === name);
+  if (agent) {
+    return { ...resolvedAgent(agent), ...(agent.tools !== undefined ? { tools: [...agent.tools] } : {}) };
+  }
+  const reason = catalog.rejected.get(`${source}:${name}`);
+  if (reason) throw refusal(`Agent "${requested}" is not supported: ${reason}`, 400);
+  return undefined;
 }
 
-function parseAgentEntryData(data: unknown): SessionAgentEntryData | undefined {
+const CLEARED_AGENT_ENTRY = Symbol("cleared-agent-entry");
+
+function parseAgentEntryData(data: unknown): SessionAgentEntryData | typeof CLEARED_AGENT_ENTRY | undefined {
   if (typeof data !== "object" || data === null || Array.isArray(data)) return undefined;
   const candidate = data as Record<string, unknown>;
   if (candidate.version !== 1) return undefined;
+  if (candidate.cleared === true) return CLEARED_AGENT_ENTRY;
   const id = nonblankString(candidate.id);
   const name = nonblankString(candidate.name);
   const source = candidate.source;
@@ -294,7 +441,8 @@ export function readSessionAgentEntry(entries: readonly SessionEntry[]): Session
     const entry = entries[index];
     if (entry.type !== "custom" || entry.customType !== SESSION_AGENT_TYPE) continue;
     const parsed = parseAgentEntryData(entry.data);
-    if (parsed) return parsed;
+    if (parsed === undefined) continue;
+    return parsed === CLEARED_AGENT_ENTRY ? undefined : parsed;
   }
   return undefined;
 }
@@ -320,4 +468,13 @@ export function appendSessionAgent(
     source: agent.source,
     ...(instructions !== undefined ? { instructions } : {}),
   } satisfies SessionAgentEntryData);
+}
+
+export function appendClearedSessionAgent(
+  sessionManager: Pick<SessionManager, "appendCustomEntry">,
+): void {
+  sessionManager.appendCustomEntry(SESSION_AGENT_TYPE, {
+    version: 1,
+    cleared: true,
+  } satisfies ClearedSessionAgentEntryData);
 }

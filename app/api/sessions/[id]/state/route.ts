@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getRpcSession } from "@/lib/rpc-manager";
-import { resolveSessionPath } from "@/lib/session-reader";
+import { getSessionEntries, resolveSessionPath } from "@/lib/session-reader";
+import { readSessionAgentEntry, sessionAgentStateFromEntry } from "@/lib/session-agents";
 
 export async function GET(
   _req: Request,
@@ -14,10 +15,18 @@ export async function GET(
       return NextResponse.json({ running: true, state });
     }
 
-    if (!await resolveSessionPath(id)) {
+    const filePath = await resolveSessionPath(id);
+    if (!filePath) {
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
-    return NextResponse.json({ running: false });
+    let agent = null;
+    try {
+      const entry = readSessionAgentEntry(getSessionEntries(filePath));
+      agent = entry ? sessionAgentStateFromEntry(entry) : null;
+    } catch {
+      agent = null;
+    }
+    return NextResponse.json({ running: false, state: { agent } });
   } catch (error) {
     return NextResponse.json({ error: String(error) }, { status: 500 });
   }
