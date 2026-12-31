@@ -13,6 +13,8 @@ const jiti = createJiti(import.meta.url, { jsx: { runtime: "automatic" }, tsconf
   "react-dom": fixture,
   [path("../hooks/useI18n")]: path("./__fixtures__/kanban-i18n.mjs"),
   [path("../hooks/useIsMobile")]: fixture,
+  [path("../hooks/useKanbanCardDrag")]: fixture,
+  [path("../hooks/useKanbanLaneDrag")]: fixture,
   [path("./SidebarMenu")]: fixture,
 } });
 const { KanbanBoardView } = await jiti.import("./KanbanBoard.tsx");
@@ -77,15 +79,21 @@ test("the Configure lanes button opens the dialog with its settings and lane con
 
   const rows = tree.filter((node) => node.type?.name === "ConfigLaneRow");
   assert.deepEqual(rows.map((row) => row.props.lane.id), ["lane-backlog", "lane-todo"]);
-  for (const callback of ["onMoveUp", "onMoveDown", "onRename", "onEditDescription", "onEditInstructions", "onDelete"]) {
+  for (const callback of ["onMoveUp", "onMoveDown", "onRename", "onEditDescription", "onEditInstructions", "onDelete", "onGripPointerDown"]) {
     assert.equal(typeof rows[1].props[callback], "function", `the work lane row wires ${callback}`);
   }
+  assert.equal(rows[0].props.dragged, false);
   const row = renderHook(rows[1].type, rows[1].props);
   const rowTree = nodes(row.result);
+  assert.ok(rowTree.find((node) => node.props?.["aria-label"] === "kanban.configureDrag — Todo"), "the work lane has a drag grip");
+  const backlogRow = renderHook(rows[0].type, rows[0].props);
+  assert.equal(nodes(backlogRow.result).some((node) => String(node.props?.["aria-label"] ?? "").includes("kanban.configureDrag")), false, "the fixed backlog has no drag grip");
+  backlogRow.unmount();
   assert.ok(rowTree.find((node) => node.props?.["data-kanban-lane-description"] === "lane-todo"));
   const instructions = rowTree.find((node) => node.props?.["data-kanban-lane-instructions"] === "lane-todo");
   assert.ok(instructions, "the work lane's instructions textarea renders");
   assert.equal(instructions.props.value, "Plan first.");
+  row.unmount();
   dialog.unmount();
   view.unmount();
 });

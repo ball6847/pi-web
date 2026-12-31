@@ -3,18 +3,22 @@
 // The project's kanban board as a main-area view.
 // One board per project: the fixed backlog lane (cards with a title and a
 // description only, never a session) and the lanes the work flows through.
-// The user moves a card between lanes from its menu or the card detail tab;
-// the model advances a card to the next lane when it decides the stage is
-// done. The board's other controls add, edit, link and unlink cards.
+// The user moves a card between lanes by dragging it (desktop) or from its
+// menu (everywhere, incl. the phone's one-lane view, where a held press
+// opens the menu); the model advances a card to the next lane when it
+// decides the stage is done. The board's other controls add, edit, link,
+// unlink and remove cards, and configure lanes.
 // The board lives on the server (lib/kanban.ts caches it and applies the
 // board's own controls optimistically); this view shows it, with a placeholder
 // while it loads and a retry banner when a load or a write failed.
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { SpinnerIcon } from "./SidebarIcons";
+import { useKanbanCardDrag } from "@/hooks/useKanbanCardDrag";
+import { useKanbanLaneDrag } from "@/hooks/useKanbanLaneDrag";
 import { isRealResize, readViewport, useFloatingPlacement, type ViewportSize } from "@/hooks/useFloatingPlacement";
 import { placeSidebarMenu } from "./SidebarMenu";
 import type { SessionInfo } from "@/lib/types";
@@ -30,6 +34,7 @@ import {
 import { copyText } from "@/lib/clipboard";
 import {
   cardsOfLane,
+  canRestInLane,
   KANBAN_NOTICE_TEMPLATE_DEFAULT,
   kanbanBoardNotice,
   kanbanNoticeValues,
@@ -49,6 +54,7 @@ import {
   kanbanLinkCard,
   kanbanMoveCard,
   kanbanMoveLane,
+  kanbanReorderLane,
   kanbanRenameLane,
   kanbanSetCardPrefix,
   kanbanSetNotice,
@@ -143,6 +149,28 @@ function ChevronIcon({ direction, size = 12 }: { direction: "up" | "down"; size?
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       {direction === "up" ? <polyline points="18 15 12 9 6 15" /> : <polyline points="6 9 12 15 18 9" />}
     </svg>
+  );
+}
+
+/**
+ * The line a drag paints in the gap it would drop the card into (above the card
+ * it goes before, or below the lane's last one). Its `data-kanban-drop-line` is
+ * the test hook.
+ */
+function DropLine() {
+  return (
+    <div
+      data-kanban-drop-line
+      aria-hidden="true"
+      style={{
+        flexShrink: 0,
+        height: 2,
+        margin: "-3px 2px",
+        borderRadius: 1,
+        background: "var(--accent)",
+        boxShadow: "0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent)",
+      }}
+    />
   );
 }
 
@@ -580,6 +608,7 @@ export function CardView({
   unread,
   sessionGone,
   highlighted,
+  dragSource,
   query = "",
   subagent,
   onOpenSession,
@@ -587,6 +616,8 @@ export function CardView({
   onEdit,
   onOpenCard,
   onOpenLinkPicker,
+  onCardPointerDown,
+  onCardTouchMove,
 }: {
   lane: KanbanLane;
   card: KanbanCard;
@@ -606,6 +637,8 @@ export function CardView({
   subagent?: string | null;
   sessionGone: boolean;
   highlighted: boolean;
+  /** True while this card is being dragged: it dims in place and the ghost carries it. */
+  dragSource: boolean;
   query?: string;
   onOpenSession(sessionId: string, title: string): void;
   onOpenMenu(anchor: DOMRect, card: KanbanCard): void;
@@ -613,6 +646,9 @@ export function CardView({
   /** The board opens the card's detail tab instead of the inline form or the session. */
   onOpenCard?(card: KanbanCard): void;
   onOpenLinkPicker(anchor: DOMRect, card: KanbanCard): void;
+  onCardPointerDown(event: ReactPointerEvent<HTMLElement>): void;
+  /** The board's non-passive touchmove: it holds the lane's list still once the card is picked up. */
+  onCardTouchMove(event: TouchEvent): void;
 }) {
   const { t } = useI18n();
   const ref = useRef<HTMLElement | null>(null);
@@ -620,6 +656,16 @@ export function CardView({
   useEffect(() => {
     if (highlighted) ref.current?.scrollIntoView({ block: "center", behavior: "smooth" });
   }, [highlighted]);
+
+  // React's touchmove is passive; only a native non-passive listener may
+  // preventDefault, and the lane's card list needs exactly that while a
+  // picked-up card is held.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.addEventListener("touchmove", onCardTouchMove, { passive: false });
+    return () => el.removeEventListener("touchmove", onCardTouchMove);
+  }, [onCardTouchMove]);
 
   const excerpt = normalizeKanbanQuery(query) ? kanbanDescriptionExcerpt(card.description, query) : null;
   const done = isLastLane;
@@ -646,6 +692,7 @@ export function CardView({
     <article
       ref={ref as React.RefObject<HTMLElement>}
       data-kanban-card={card.id}
+      onPointerDown={onCardPointerDown}
       onClick={() => {
         // The detail tab is the card's one destination when the shell offers
         // it: it carries the session, the editor and the journal. Without it
@@ -662,7 +709,7 @@ export function CardView({
         borderRadius: 8,
         padding: "8px 10px",
         cursor: linked || !lane.fixed || onOpenCard ? "pointer" : "default",
-        opacity: done && !running ? 0.72 : 1,
+        opacity: dragSource ? 0.45 : done && !running ? 0.72 : 1,
         boxShadow: highlighted ? "0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent)" : undefined,
         transition: "border-color 0.15s, box-shadow 0.15s, opacity 0.15s",
       }}
@@ -673,7 +720,8 @@ export function CardView({
             <div style={{ display: "flex", alignItems: "center", gap: 5, marginBottom: 2 }}>
               {/* The key above the title doubles as the copy button: the
                   reference a commit message or a prompt carries, one click
-                  away, and never a card open (the chip stops the click). */}
+                  away, and never a card open (the chip stops both the click
+                  and the drag's pointerdown). */}
               <KanbanCardKeyChip cardKey={cardKey} query={query} />
             </div>
           )}
@@ -1048,6 +1096,15 @@ export function LaneColumn({
   onOpenSession,
   onOpenCard,
   mobile,
+  dropTarget,
+  dropBefore,
+  invalid,
+  invalidReason,
+  dragSourceCardId,
+  onCardPointerDown,
+  onCardTouchMove,
+  laneDragging,
+  onLaneHeaderPointerDown,
 }: {
   search: ReturnType<typeof searchKanbanBoard>["lanes"][number];
   query: string;
@@ -1074,11 +1131,29 @@ export function LaneColumn({
   onOpenSession(sessionId: string, title: string): void;
   onOpenCard?(card: KanbanCard): void;
   mobile: boolean;
+  /** The drag's target lane is this one: the column tints to take the drop. */
+  dropTarget: boolean;
+  /** The gap the drop would land in: the card it goes before, or null for the lane's end. */
+  dropBefore: string | null;
+  /** The move-card rules refuse the card in flight for this lane: shown undroppable from pick-up. */
+  invalid: boolean;
+  /** The one-line reason shown in the lane's header while `invalid`. */
+  invalidReason: string | null;
+  /** The card in flight, while its drag is under way (dimmed in its source lane). */
+  dragSourceCardId: string | null;
+  onCardPointerDown(event: ReactPointerEvent<HTMLElement>, cardId: string): void;
+  onCardTouchMove(event: TouchEvent): void;
+  /** The column is the lane drag's source: it dims while the ghost follows the pointer. */
+  laneDragging: boolean;
+  onLaneHeaderPointerDown(event: ReactPointerEvent<HTMLElement>, lane: KanbanLane): void;
 }) {
   const { t } = useI18n();
   const cards = search.renderedCards;
   const filtering = normalizeKanbanQuery(query).length > 0;
   const formHere = form?.laneId === lane.id ? form : null;
+  // The drop line sits in the gap the release lands in: above the card it goes
+  // before, or after the lane's last one.
+  const dropAtEnd = dropTarget && !cards.some((card) => card.id === dropBefore);
   // One lane fills the phone screen in the single-lane mobile mode.
   const width = mobile ? "100%" : 250;
 
@@ -1093,10 +1168,13 @@ export function LaneColumn({
         maxHeight: "100%",
         display: "flex",
         flexDirection: "column",
-        background: "color-mix(in srgb, var(--bg-panel) 55%, var(--bg))",
-        border: "1px solid var(--border)",
+        background: dropTarget ? "color-mix(in srgb, var(--accent) 9%, var(--bg))" : invalid ? "color-mix(in srgb, #e5484d 8%, var(--bg))" : "color-mix(in srgb, var(--bg-panel) 55%, var(--bg))",
+        border: dropTarget ? "1px solid var(--accent)" : invalid ? "1px dashed color-mix(in srgb, #e5484d 60%, transparent)" : "1px solid var(--border)",
+        cursor: invalid ? "no-drop" : undefined,
         borderRadius: 10,
         overflow: "hidden",
+        opacity: laneDragging ? 0.4 : 1,
+        transition: "border-color 0.12s, background 0.12s, opacity 0.12s",
       }}
     >
       <header style={{
@@ -1106,12 +1184,18 @@ export function LaneColumn({
         borderBottom: "1px solid var(--border)",
       }}>
         <div
+          onPointerDown={(event) => {
+            // The header's buttons (add card) are not the lane drag's handle.
+            if (event.target instanceof Element && event.target.closest("button")) return;
+            onLaneHeaderPointerDown(event, lane);
+          }}
           style={{
             display: "flex",
             alignItems: "center",
             gap: 6,
             padding: "0 10px",
             height: 34,
+            cursor: lane.fixed ? undefined : "grab",
           }}>
         {lane.fixed && (
           <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="var(--text-dim)" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1148,6 +1232,19 @@ export function LaneColumn({
           }}
         />
         </div>
+        {invalid && (
+          <div style={{
+            padding: "0 10px 4px",
+            fontSize: 9.5,
+            lineHeight: 1.3,
+            color: "#e5484d",
+            whiteSpace: "nowrap",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+          }}>
+            ✕ {invalidReason}
+          </div>
+        )}
       </header>
       <div data-kanban-lane-cards style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", gap: 8, padding: 8 }}>
         {cards.map((card) => {
@@ -1168,27 +1265,33 @@ export function LaneColumn({
           }
           const sessionGone = card.sessionId !== null && !sessionIds.has(card.sessionId);
           return (
-            <CardView
-              key={card.id}
-              lane={lane}
-              card={card}
-              cardKey={cardPrefix ? kanbanCardKey({ cardPrefix }, card) : undefined}
-              isLastLane={isLast}
-              running={card.sessionId !== null && runningIds.has(card.sessionId)}
-              awaiting={card.sessionId !== null && awaitingIds.has(card.sessionId)}
-              unread={card.sessionId !== null && unreadIds.has(card.sessionId)}
-              subagent={card.sessionId !== null && subagents.has(card.sessionId) ? subagents.get(card.sessionId) : undefined}
-              sessionGone={sessionGone}
-              highlighted={highlightCardId === card.id}
-              query={query}
-              onOpenSession={onOpenSession}
-              onOpenMenu={onOpenMenu}
-              onEdit={(target) => onOpenForm(lane.id, target)}
-              onOpenCard={onOpenCard}
-              onOpenLinkPicker={onOpenLinkPicker}
-            />
+            <Fragment key={card.id}>
+              {dropTarget && dropBefore === card.id && <DropLine />}
+              <CardView
+                lane={lane}
+                card={card}
+                cardKey={cardPrefix ? kanbanCardKey({ cardPrefix }, card) : undefined}
+                isLastLane={isLast}
+                running={card.sessionId !== null && runningIds.has(card.sessionId)}
+                awaiting={card.sessionId !== null && awaitingIds.has(card.sessionId)}
+                unread={card.sessionId !== null && unreadIds.has(card.sessionId)}
+                subagent={card.sessionId !== null && subagents.has(card.sessionId) ? subagents.get(card.sessionId) : undefined}
+                sessionGone={sessionGone}
+                highlighted={highlightCardId === card.id}
+                dragSource={dragSourceCardId === card.id}
+                query={query}
+                onOpenSession={onOpenSession}
+                onOpenMenu={onOpenMenu}
+                onEdit={(target) => onOpenForm(lane.id, target)}
+                onOpenCard={onOpenCard}
+                onOpenLinkPicker={onOpenLinkPicker}
+                onCardPointerDown={(event) => onCardPointerDown(event, card.id)}
+                onCardTouchMove={onCardTouchMove}
+              />
+            </Fragment>
           );
         })}
+        {dropTarget && dropAtEnd && <DropLine />}
         {/* A new card lands at the end of the lane, so its form does too. */}
         {formHere?.cardId === null && (
           <CardForm
@@ -1211,6 +1314,90 @@ export function LaneColumn({
         )}
       </div>
     </section>
+  );
+}
+
+// -- lane drag visuals ---------------------------------------------------------
+
+/** The six-dot grip: a lane row's drag handle in the config dialog. */
+function GripIcon() {
+  return (
+    <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <circle cx="9" cy="6" r="1.7" /><circle cx="15" cy="6" r="1.7" />
+      <circle cx="9" cy="12" r="1.7" /><circle cx="15" cy="12" r="1.7" />
+      <circle cx="9" cy="18" r="1.7" /><circle cx="15" cy="18" r="1.7" />
+    </svg>
+  );
+}
+
+/** The accent line where a lane drag will land: horizontal, between the dialog's rows. */
+function LaneDropLine() {
+  return (
+    <div
+      style={{
+        flexShrink: 0,
+        height: 3,
+        margin: "1px 2px",
+        borderRadius: 2,
+        background: "var(--accent)",
+        boxShadow: "0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent)",
+      }}
+    />
+  );
+}
+
+/** The accent line where a lane drag will land: vertical, between the board's columns. */
+function ColumnDropLine() {
+  return (
+    <div
+      style={{
+        flex: "0 0 auto",
+        width: 3,
+        alignSelf: "stretch",
+        margin: "6px 0",
+        borderRadius: 2,
+        background: "var(--accent)",
+        boxShadow: "0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent)",
+      }}
+    />
+  );
+}
+
+/** The floating lane label a drag lifts: it follows the pointer through its style, not state. */
+function LaneDragGhost({ label, count, ghostRef }: { label: string; count: number; ghostRef: React.RefObject<HTMLDivElement | null> }) {
+  return createPortal(
+    <div
+      ref={ghostRef as React.RefObject<HTMLDivElement>}
+      style={{
+        position: "fixed",
+        left: 0,
+        top: 0,
+        zIndex: 700,
+        pointerEvents: "none",
+        transform: "translate(-500px, -500px)",
+      }}
+    >
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 6,
+          maxWidth: 220,
+          padding: "5px 10px",
+          background: "var(--bg-panel)",
+          border: "1px solid var(--accent)",
+          borderRadius: 8,
+          boxShadow: "0 12px 28px rgba(0,0,0,0.2)",
+        }}
+      >
+        <span style={{ color: "var(--text-dim)", display: "inline-flex" }} aria-hidden="true"><GripIcon /></span>
+        <span style={{ fontSize: 12, fontWeight: 600, color: "var(--text)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{label}</span>
+        {count > 0 && (
+          <span style={{ fontSize: 10, color: "var(--text-muted)", fontVariantNumeric: "tabular-nums", flexShrink: 0 }}>{count}</span>
+        )}
+      </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -1275,6 +1462,27 @@ function LaneConfig({
     kanbanSetCardPrefix(projectDir, next);
   };
 
+  // Drag reordering: a row's grip lifts it, the accent line shows where the
+  // lane will land (never past the fixed backlog), and the up/down buttons
+  // keep the same job for the keyboard. Touch holds the grip 350 ms first,
+  // so a swipe still scrolls the dialog.
+  const rowListRef = useRef<HTMLDivElement | null>(null);
+  const laneDrag = useKanbanLaneDrag({
+    laneIds: board.lanes.map((l) => l.id),
+    elementOf: (id) => rowListRef.current?.querySelector<HTMLElement>(`[data-kanban-config-row="${CSS.escape(id)}"]`) ?? null,
+    axis: "y",
+    allowTouch: true,
+    scrollElement: () => rowListRef.current,
+    onReorder: (laneId, toIndex) => {
+      kanbanReorderLane(projectDir, laneId, toIndex);
+    },
+  });
+  const dragIndex = laneDrag.view.draggingLaneId ? board.lanes.findIndex((l) => l.id === laneDrag.view.draggingLaneId) : -1;
+  const lineBefore = laneDrag.view.dropIndex !== null && dragIndex >= 0
+    ? (laneDrag.view.dropIndex <= dragIndex ? laneDrag.view.dropIndex : laneDrag.view.dropIndex + 1)
+    : null;
+  const dragLane = laneDrag.view.draggingLaneId ? board.lanes.find((l) => l.id === laneDrag.view.draggingLaneId) ?? null : null;
+
   useEffect(() => {
     const stop = listenForStackedDialogEscape(document, onClose);
     closeRef.current?.focus();
@@ -1327,7 +1535,10 @@ function LaneConfig({
             {error}
           </p>
         )}
-        <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: 12, display: "flex", flexDirection: "column", gap: 6 }}>
+        <div
+          ref={rowListRef}
+          style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: 12, display: "flex", flexDirection: "column", gap: 6 }}
+        >
           <div style={{ display: "flex", flexDirection: "column", gap: 6, paddingBottom: 10, borderBottom: "1px solid var(--border)" }}>
             <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: 0.5, textTransform: "uppercase", color: "var(--text-dim)" }}>
               {t("kanban.configureCards")}
@@ -1457,20 +1668,25 @@ function LaneConfig({
             </p>
           </div>
           {board.lanes.map((lane, index) => (
-            <ConfigLaneRow
-              key={lane.id}
-              lane={lane}
-              index={index}
-              isLast={index === board.lanes.length - 1}
-              count={cardCount(lane.id)}
-              onMoveUp={() => kanbanMoveLane(projectDir, lane.id, -1)}
-              onMoveDown={() => kanbanMoveLane(projectDir, lane.id, 1)}
-              onRename={(name) => kanbanRenameLane(projectDir, lane.id, name)}
-              onEditDescription={(description) => kanbanEditLane(projectDir, lane.id, { description })}
-              onEditInstructions={(instructions) => kanbanEditLane(projectDir, lane.id, { instructions })}
-              onDelete={() => kanbanDeleteLane(projectDir, lane.id)}
-            />
+            <Fragment key={lane.id}>
+              {lineBefore === index && <LaneDropLine />}
+              <ConfigLaneRow
+                lane={lane}
+                index={index}
+                isLast={index === board.lanes.length - 1}
+                count={cardCount(lane.id)}
+                dragged={laneDrag.view.draggingLaneId === lane.id}
+                onGripPointerDown={(event) => laneDrag.beginDrag(event, lane.id)}
+                onMoveUp={() => kanbanMoveLane(projectDir, lane.id, -1)}
+                onMoveDown={() => kanbanMoveLane(projectDir, lane.id, 1)}
+                onRename={(name) => kanbanRenameLane(projectDir, lane.id, name)}
+                onEditDescription={(description) => kanbanEditLane(projectDir, lane.id, { description })}
+                onEditInstructions={(instructions) => kanbanEditLane(projectDir, lane.id, { instructions })}
+                onDelete={() => kanbanDeleteLane(projectDir, lane.id)}
+              />
+            </Fragment>
           ))}
+          {lineBefore === board.lanes.length && <LaneDropLine />}
           <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
             <input
               value={newName}
@@ -1518,6 +1734,13 @@ function LaneConfig({
           <p style={{ margin: "10px 0 0", fontSize: 11, lineHeight: 1.6, color: "var(--text-dim)" }}>{t("kanban.configureNote")}</p>
         </div>
       </div>
+      {dragLane && (
+        <LaneDragGhost
+          label={dragLane.name}
+          count={cardCount(dragLane.id)}
+          ghostRef={laneDrag.view.ghostRef}
+        />
+      )}
     </div>,
     document.body,
   );
@@ -1528,6 +1751,8 @@ export function ConfigLaneRow({
   index,
   isLast = false,
   count,
+  dragged,
+  onGripPointerDown,
   onMoveUp,
   onMoveDown,
   onRename,
@@ -1539,6 +1764,9 @@ export function ConfigLaneRow({
   index: number;
   isLast?: boolean;
   count: number;
+  /** The row is the drag's source: it dims while the ghost follows the pointer. */
+  dragged: boolean;
+  onGripPointerDown(event: ReactPointerEvent<HTMLDivElement>): void;
   onMoveUp(): void;
   onMoveDown(): void;
   onRename(name: string): void;
@@ -1576,15 +1804,40 @@ export function ConfigLaneRow({
         border: "1px solid var(--border)",
         borderRadius: 8,
         background: "var(--bg)",
+        opacity: dragged ? 0.35 : 1,
+        transition: "opacity 0.12s",
       }}
     >
       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-      {lane.fixed && (
+      {lane.fixed ? (
         <span style={{ flexShrink: 0, width: 14, display: "grid", placeItems: "center", color: "var(--text-dim)" }} aria-hidden="true">
           <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
             <rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" />
           </svg>
         </span>
+      ) : (
+        <div
+          role="button"
+          aria-label={`${t("kanban.configureDrag")} — ${lane.name}`}
+          title={t("kanban.configureDrag")}
+          onPointerDown={(event) => {
+            event.preventDefault();
+            onGripPointerDown(event);
+          }}
+          style={{
+            flexShrink: 0,
+            width: 14,
+            height: 18,
+            display: "grid",
+            placeItems: "center",
+            cursor: "grab",
+            touchAction: "none",
+            color: "var(--text-dim)",
+            borderRadius: 3,
+          }}
+        >
+          <GripIcon />
+        </div>
       )}
       <GhostButton width={20} size={11} disabled={upDisabled} title={t("kanban.configureMoveUp")} ariaLabel={`${t("kanban.configureMoveUp")} — ${lane.name}`} onClick={(e) => { e.stopPropagation(); onMoveUp(); }} icon={
         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15" /></svg>
@@ -1804,12 +2057,63 @@ export function KanbanBoardView(props: KanbanBoardProps & { board: KanbanBoardDa
   };
   const [menuFor, setMenuFor] = useState<{ cardId: string; anchor: DOMRect; ignoreOutsideUntil?: number } | null>(null);
   const [linkFor, setLinkFor] = useState<{ cardId: string; anchor: DOMRect } | null>(null);
+  const boardRef = useRef<HTMLDivElement | null>(null);
+  const rowRef = useRef<HTMLDivElement | null>(null);
+  const ghostRef = useRef<HTMLDivElement | null>(null);
+  // The lane drag reorders the columns: a column header is the handle, the
+  // accent line shows where the lane will land (never past the fixed
+  // backlog), and the release posts reorder-lane.
+  const laneDrag = useKanbanLaneDrag({
+    laneIds: board.lanes.map((l) => l.id),
+    // The columns carry data-kanban-lane (the card drag hit-tests it too).
+    elementOf: (id) => rowRef.current?.querySelector<HTMLElement>(`[data-kanban-lane="${CSS.escape(id)}"]`) ?? null,
+    axis: "x",
+    scrollElement: () => rowRef.current,
+    onReorder: (laneId, toIndex) => {
+      kanbanReorderLane(projectDir, laneId, toIndex);
+    },
+  });
+  const laneDragIndex = laneDrag.view.draggingLaneId ? board.lanes.findIndex((l) => l.id === laneDrag.view.draggingLaneId) : -1;
+  // The line for final index `to` sits before the original column `to` when
+  // the drag starts to its right, and before column `to + 1` when to its left
+  // (`to + 1 === lanes.length` = after the last column).
+  const laneLineBefore = laneDrag.view.dropIndex !== null && laneDragIndex >= 0
+    ? (laneDrag.view.dropIndex <= laneDragIndex ? laneDrag.view.dropIndex : laneDrag.view.dropIndex + 1)
+    : null;
+  const laneDragLane = laneDrag.view.draggingLaneId ? board.lanes.find((l) => l.id === laneDrag.view.draggingLaneId) ?? null : null;
   // A brief accent ring on the card right after it moves.
   const [flashId, setFlashId] = useState<string | null>(null);
   const setHighlightFlash = useCallback((cardId: string) => {
     setFlashId(cardId);
     window.setTimeout(() => setFlashId((current) => (current === cardId ? null : current)), 1600);
   }, []);
+
+  // The card's drag (all lanes visible) or its held-press menu (the phone's
+  // one-lane view, where no target lane is on screen). "Move to" in the card
+  // menu is the keyboard and accessibility path for the same move-card write.
+  const drag = useKanbanCardDrag({
+    mode: mobile ? "menu" : "drag",
+    enabled: mobile || !filtering,
+    cards: board.cards,
+    laneIds: board.lanes.map((lane) => lane.id),
+    rowRef,
+    boardRef,
+    ghostRef,
+    onMove: (cardId, laneId, beforeCardId) => {
+      if (filtering) return;
+      // A move the rules already refuse bounces back with no write; the
+      // lane's red marking said why during the drag. A drop inside the source
+      // lane is a reorder (and a no-op when it lands where it already was).
+      const card = board.cards.find((c) => c.id === cardId);
+      const lane = board.lanes.find((l) => l.id === laneId);
+      if (!card || !lane || (card.laneId !== laneId && !canRestInLane(card, lane))) return;
+      if (kanbanMoveCard(projectDir, cardId, laneId, beforeCardId)) setHighlightFlash(cardId);
+    },
+    onLongPress: (cardId, anchor) => {
+      const card = board.cards.find((c) => c.id === cardId);
+      if (card) setMenuFor({ cardId: card.id, anchor, ignoreOutsideUntil: performance.now() + 600 });
+    },
+  });
 
   const sessionIds = useMemo(() => new Set(sessions.map((s) => s.id)), [sessions]);
   // Which cards a sub-agent does: the chip says so, and never claims its card
@@ -2020,9 +2324,14 @@ export function KanbanBoardView(props: KanbanBoardProps & { board: KanbanBoardDa
     return entries;
   }, [menuCard, board, filtering, sessionIds, sessionOptions, menuFor, projectDir, t, onOpenSession, onStartSession, openForm, setHighlightFlash]);
 
+  const dragView = drag.view;
+
   return (
     <div
+      ref={boardRef}
       className="kanban-board"
+      onClickCapture={drag.onClickCapture}
+      onPointerDownCapture={drag.onPointerDownCapture}
       style={{ height: "100%", display: "flex", flexDirection: "column", background: "var(--bg)", minWidth: 0, position: "relative" }}
     >
       <style>{`
@@ -2120,6 +2429,7 @@ export function KanbanBoardView(props: KanbanBoardProps & { board: KanbanBoardDa
         </div>
       )}
       <div
+        ref={rowRef}
         style={{
           flex: 1,
           minHeight: 0,
@@ -2135,35 +2445,69 @@ export function KanbanBoardView(props: KanbanBoardProps & { board: KanbanBoardDa
           const { lane } = laneSearch;
           const matchingLane = search.lanes.find((entry) => entry.cards.length > 0 && entry.lane.id !== lane.id)?.lane;
           const laneIndex = board.lanes.findIndex((l) => l.id === lane.id);
+          // From pick-up, every lane the move-card rules refuse for the card
+          // in flight shows itself undroppable (the source lane excepted —
+          // dropping back is a no-op, not a refusal).
+          const dragCard = dragView ? board.cards.find((c) => c.id === dragView.cardId) : undefined;
+          const dragInvalid = dragView !== null && dragCard !== undefined && lane.id !== dragCard.laneId && !canRestInLane(dragCard, lane);
           return (
-            <LaneColumn
-              key={lane.id}
-              search={laneSearch}
-              query={query}
-              matchingLane={matchingLane}
-              onShowMatchingLane={() => { if (matchingLane) setMobileLaneId(matchingLane.id); }}
-              projectDir={projectDir}
-              lane={lane}
-              isLast={laneIndex === board.lanes.length - 1}
-              sessions={sessions}
-              cardPrefix={board.cardPrefix}
-              runningIds={runningSessionIds}
-              awaitingIds={awaitingInputSessionIds}
-              unreadIds={unreadSessionIds}
-              sessionIds={sessionIds}
-              subagents={subagents}
-              highlightCardId={flashId ?? highlightCardId ?? null}
-              form={formFor}
-              onOpenForm={openForm}
-              onOpenMenu={openMenu}
-              onOpenLinkPicker={openLink}
-              onOpenSession={onOpenSession}
-              onOpenCard={onOpenCard ? (target) => onOpenCard(target.id, target.title) : undefined}
-              mobile={mobile}
-            />
+          <Fragment key={lane.id}>
+            {laneLineBefore === laneIndex && <ColumnDropLine />}
+          <LaneColumn
+            search={laneSearch}
+            query={query}
+            matchingLane={matchingLane}
+            onShowMatchingLane={() => { if (matchingLane) setMobileLaneId(matchingLane.id); }}
+            projectDir={projectDir}
+            lane={lane}
+            isLast={laneIndex === board.lanes.length - 1}
+            sessions={sessions}
+            cardPrefix={board.cardPrefix}
+            runningIds={runningSessionIds}
+            awaitingIds={awaitingInputSessionIds}
+            unreadIds={unreadSessionIds}
+            sessionIds={sessionIds}
+            subagents={subagents}
+            highlightCardId={flashId ?? highlightCardId ?? null}
+            form={formFor}
+            onOpenForm={openForm}
+            onOpenMenu={openMenu}
+            onOpenLinkPicker={openLink}
+            onOpenSession={onOpenSession}
+            onOpenCard={onOpenCard ? (target) => onOpenCard(target.id, target.title) : undefined}
+            mobile={mobile}
+            dropTarget={dragView !== null && dragView.phase === "dragging" && dragView.laneId === lane.id && !dragInvalid}
+            dropBefore={dragView?.laneId === lane.id ? dragView.beforeCardId : null}
+            invalid={dragInvalid}
+            invalidReason={dragInvalid && dragCard ? (dragCard.sessionId === null ? t("kanban.menuMoveToSessionless") : t("kanban.backlogNoSessions")) : null}
+            dragSourceCardId={dragView?.phase === "dragging" ? dragView.cardId : null}
+            onCardPointerDown={drag.handlers.onPointerDown}
+            onCardTouchMove={drag.handlers.onTouchMove}
+            laneDragging={laneDrag.view.draggingLaneId === lane.id}
+            onLaneHeaderPointerDown={(event, l) => laneDrag.beginDrag(event, l.id)}
+          />
+          </Fragment>
           );
         })}
+        {laneLineBefore === board.lanes.length && <ColumnDropLine />}
       </div>
+      {/* The dragged card's clone lives here: the drag hook fills and moves it. */}
+      <div
+        ref={ghostRef}
+        style={{
+          position: "absolute",
+          zIndex: 660,
+          pointerEvents: "none",
+          display: dragView?.phase === "dragging" ? "block" : "none",
+        }}
+      />
+      {laneDragLane && (
+        <LaneDragGhost
+          label={laneDragLane.name}
+          count={cardsOfLane(board, laneDragLane.id).length}
+          ghostRef={laneDrag.view.ghostRef}
+        />
+      )}
       {menuFor && menuCard && (
         <CardMenu anchor={menuFor.anchor} entries={menuEntries} ignoreOutsideUntil={menuFor.ignoreOutsideUntil ?? 0} onClose={() => setMenuFor(null)} />
       )}

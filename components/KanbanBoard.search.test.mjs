@@ -80,7 +80,7 @@ test("a card's key is rendered and finds the card, like any other field", () => 
 });
 
 test("new labels exist in all locales", async () => {
-  const keys = ["searchLabel", "searchPlaceholder", "searchClear", "searchCount", "searchLaneCount", "searchNoResults", "searchLaneNoMatches", "searchMatchingLane", "searchReorderDisabled"];
+  const keys = ["searchLabel", "searchPlaceholder", "searchClear", "searchCount", "searchLaneCount", "searchNoResults", "searchLaneNoMatches", "searchMatchingLane", "searchReorderDisabled", "configureDrag"];
   const keyLabels = ["cardKeyTitle", "menuCopyKey", "configureCards", "configurePrefix", "configurePrefixInvalid", "configurePrefixHint", "configurePrefixAliases"];
   for (const locale of ["en", "zh-CN", "zh-TW"]) {
     const source = await readFile(new URL(`../lib/i18n/messages/${locale}.ts`, import.meta.url), "utf8");
