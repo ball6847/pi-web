@@ -48,6 +48,7 @@ import { isNestedToolExecutionEvent, liveToolExecutionEvent, parallelToolCallIds
 import { collectStartupIssues, extensionErrorMessage, limitStartupNotices, type StartupIssue } from "./startup-issues";
 import { collectLiveAssistantNotices, readNoticeSettings, shownNotices, withSessionPrices } from "./transcript-notices-server";
 import { readSessionToolSelection } from "./session-tool-selection";
+import type { SessionAgentState } from "./session-agent-shared";
 import { isThinkingLevel } from "./thinking-levels";
 import type { CustomUiInput } from "./custom-ui-input";
 import { ExtensionUiHost } from "./extension-ui-host";
@@ -166,6 +167,7 @@ type AgentSessionWrapperOptions = {
   /** Chat only: the extension-provided model the session wanted, named when a prompt finds no model. */
   chatOnlyExtensionModel?: { provider: string; id: string };
   sideChat?: boolean;
+  agent?: SessionAgentState | null;
   /**
    * The notices of what went wrong as the session started (lib/startup-issues.ts), told to every
    * stream it opens. Left out (a subagent, a side chat), the wrapper keeps none: its parent's page said them.
@@ -322,6 +324,7 @@ export interface RpcSessionStartOptions {
   initialModel?: { provider: string; modelId: string };
   allowInitialModelFallback?: boolean;
   thinkingLevel?: ThinkingLevel;
+  agent?: string;
   /**
    * A subagent child's parent's model runtime, which the child runs on as at spawn. Without it,
    * a child whose parent is open takes the parent's from the registry.
@@ -443,6 +446,7 @@ export class AgentSessionWrapper {
   private readonly mcpHost?: WrapperMcpHost;
   private readonly chatOnlyExtensionModel?: { provider: string; id: string };
   private readonly sideChat: boolean;
+  private readonly agent: SessionAgentState | null;
   private readonly startNewSession?: StartNewSession;
   private readonly afterSessionStart?: () => Promise<void>;
   private deferredStartupModel: StartupModelTarget | null;
@@ -529,6 +533,7 @@ export class AgentSessionWrapper {
     this.mcpHost = options.mcpHost;
     this.chatOnlyExtensionModel = options.chatOnlyExtensionModel;
     this.sideChat = options.sideChat === true;
+    this.agent = options.agent ?? null;
     this.startNewSession = options.startNewSession;
     this.afterSessionStart = options.afterSessionStart;
     this.deferredStartupModel = options.deferredStartupModel ?? null;
@@ -2207,6 +2212,7 @@ export class AgentSessionWrapper {
       // per-run changes again once the run ends.
       systemPrompt: this.exactSystemPrompt?.() ?? (this.inner.agent.state?.systemPrompt || this.inner.systemPrompt || ""),
       thinkingLevel: this.inner.agent.state?.thinkingLevel ?? "off",
+      agent: this.agent,
       extensionStatuses: this.ui.getExtensionStatuses(),
       extensionWidgets: this.ui.getExtensionWidgets(),
       extensionFooter: this.ui.getExtensionFooter(),

@@ -73,6 +73,14 @@ import {
   readSessionToolSelection,
   validateSessionToolSelection,
 } from "./session-tool-selection";
+import {
+  appendClearedSessionAgent,
+  appendSessionAgent,
+  readSessionAgentEntry,
+  resolveSessionAgent,
+  sessionAgentStateFromEntry,
+} from "./session-agents";
+import type { ResolvedSessionAgent, SessionAgentState } from "./session-agent-shared";
 import { isThinkingLevel } from "./thinking-levels";
 import { excludeToolsOption, loadDisabledTools } from "./disabled-tools";
 import { createDisabledExtensionsOverride, loadDisabledExtensions } from "./disabled-extensions";
@@ -88,6 +96,7 @@ import {
 } from "./agent-session-wrapper";
 import { readSessionLifecycles, recordSessionStart } from "./rpc-session-lifecycle";
 import { refusal } from "./errors";
+import { getToolNamesForPreset } from "./tool-presets";
 
 // The wrapper is in lib/agent-session-wrapper.ts; its public names stay importable from here.
 export { AgentSessionWrapper, MCP_WAIT_STOPPED_MESSAGE, SESSION_IDLE_TIMEOUT_MS, resolveActiveToolNames, resolveSessionIdleTimeoutMs, resolveSessionShutdownDeadlineMs } from "./agent-session-wrapper";
@@ -368,12 +377,18 @@ export async function setRpcSessionTools(
       throw refusal("Session not found", 404);
     }
     const manager = SessionManager.open(sessionFile, undefined);
-    if (readSubagentSessionResources(manager.getEntries())) {
+    const entries = manager.getEntries();
+    if (readSubagentSessionResources(entries)) {
       throw refusal("Subagent tool selection is fixed by its profile", 409);
     }
-    if (hasSideMetadata(manager.getEntries())) {
+    if (hasSideMetadata(entries)) {
       throw refusal("Side chat tools are fixed when it is forked", 409);
     }
+    const existingAgent = readSessionAgentEntry(entries);
+    if (existingAgent && existingAgent.source !== "builtin") {
+      throw refusal("Cannot change tools while a custom agent is active", 409);
+    }
+    if (existingAgent?.source === "builtin") appendClearedSessionAgent(manager);
     if (toolNames === undefined) appendClearedSessionToolSelection(manager);
     else appendSessionToolSelection(manager, toolNames);
     invalidateSessionListCache();
@@ -382,18 +397,25 @@ export async function setRpcSessionTools(
   }
 
   if (existing.isRunning()) throw refusal("Cannot change tools while the session is running", 409);
-  if (readSubagentSessionResources(existing.inner.sessionManager.getEntries())) {
+  const entries = existing.inner.sessionManager.getEntries();
+  if (readSubagentSessionResources(entries)) {
     throw refusal("Subagent tool selection is fixed by its profile", 409);
   }
-  if (hasSideMetadata(existing.inner.sessionManager.getEntries())) {
+  if (hasSideMetadata(entries)) {
     throw refusal("Side chat tools are fixed when it is forked", 409);
+  }
+  const existingAgent = readSessionAgentEntry(entries);
+  if (existingAgent && existingAgent.source !== "builtin") {
+    throw refusal("Cannot change tools while a custom agent is active", 409);
   }
 
   const hasCurrentResourcePolicy = typeof existing.isChatOnly === "function"
     && typeof existing.setActiveToolSelection === "function";
   const crossesChatOnlyBoundary = toolNames === undefined
     || !hasCurrentResourcePolicy
+    || existingAgent?.source === "builtin"
     || existing.isChatOnly() !== (toolNames.length === 0);
+  if (existingAgent?.source === "builtin") appendClearedSessionAgent(existing.inner.sessionManager);
   if (toolNames === undefined) appendClearedSessionToolSelection(existing.inner.sessionManager);
   else appendSessionToolSelection(existing.inner.sessionManager, toolNames);
   invalidateSessionListCache();
@@ -422,6 +444,99 @@ export async function setRpcSessionTools(
 
   const started = await startRpcSession(`__recreate__${randomUUID()}`, "", sessionCwd, {
     ...(toolNames !== undefined ? { toolNames } : {}),
+    ...(model ? { initialModel: { provider: model.provider, modelId: model.id } } : {}),
+    allowInitialModelFallback: true,
+    ...(isThinkingLevel(currentThinkingLevel)
+      ? { thinkingLevel: currentThinkingLevel }
+      : {}),
+  });
+  return { session: started.session, sessionId: started.realSessionId, recreated: true };
+}
+
+function agentSelectionForStart(cwd: string, agentId: string): { agent: ResolvedSessionAgent; tools?: string[] } {
+  const resolved = resolveSessionAgent(cwd, agentId);
+  if (!resolved) throw refusal(`Unknown agent: ${agentId}`, 400);
+  if (resolved.kind === "builtin") {
+    return { agent: resolved, tools: getToolNamesForPreset(resolved.toolPreset ?? "configured") };
+  }
+  if (resolved.tools === undefined) return { agent: resolved, tools: undefined };
+  const tools = validateSessionToolSelection(resolved.tools);
+  if (tools.length === 0) throw refusal(`Custom agent "${resolved.label}" cannot be chat-only`, 400);
+  return { agent: { ...resolved, tools }, tools };
+}
+
+export interface SetRpcSessionAgentResult {
+  session: AgentSessionWrapper;
+  sessionId: string;
+  recreated: boolean;
+}
+
+export async function setRpcSessionAgent(
+  sessionId: string,
+  sessionFile: string | undefined,
+  requestedAgent: unknown,
+): Promise<SetRpcSessionAgentResult> {
+  if (requestedAgent !== null && (typeof requestedAgent !== "string" || !requestedAgent.trim())) {
+    throw refusal("agent must be a non-empty string or null", 400);
+  }
+  const agentId = requestedAgent === null ? null : requestedAgent.trim();
+  const existing = getRpcSession(sessionId);
+
+  if (!existing?.isAlive()) {
+    if (!sessionFile) throw refusal("Session not found", 404);
+    const pending = closingRpcSessionWait(sessionId) ?? getLocks().get(sessionId);
+    if (pending) {
+      await pending.catch(() => undefined);
+      return setRpcSessionAgent(sessionId, sessionFile, requestedAgent);
+    }
+    if (!existsSync(sessionFile)) {
+      invalidateSessionPathCache(sessionId);
+      invalidateSessionListCache();
+      throw refusal("Session not found", 404);
+    }
+    const manager = SessionManager.open(sessionFile, undefined);
+    const entries = manager.getEntries();
+    if (readSubagentSessionResources(entries)) throw refusal("Subagent agent is fixed by its profile", 409);
+    if (hasSideMetadata(entries)) throw refusal("Side chat agent is fixed when it is forked", 409);
+    const selection = agentId === null ? null : agentSelectionForStart(manager.getCwd(), agentId);
+    if (selection) appendSessionAgent(manager, selection.agent);
+    else appendClearedSessionAgent(manager);
+    if (selection?.tools !== undefined) appendSessionToolSelection(manager, selection.tools);
+    else appendClearedSessionToolSelection(manager);
+    invalidateSessionListCache();
+    const started = await startRpcSession(sessionId, sessionFile, undefined);
+    return { session: started.session, sessionId: started.realSessionId, recreated: false };
+  }
+
+  if (existing.isRunning()) throw refusal("Cannot change agent while the session is running", 409);
+  const entries = existing.inner.sessionManager.getEntries();
+  if (readSubagentSessionResources(entries)) throw refusal("Subagent agent is fixed by its profile", 409);
+  if (hasSideMetadata(entries)) throw refusal("Side chat agent is fixed when it is forked", 409);
+  const selection = agentId === null ? null : agentSelectionForStart(existing.cwd, agentId);
+  const persistedFile = existing.sessionFile && existsSync(existing.sessionFile)
+    ? existing.sessionFile
+    : undefined;
+  const sessionCwd = existing.cwd;
+  const { model, thinkingLevel: currentThinkingLevel } = typeof existing.startupModel === "function"
+    ? existing.startupModel()
+    : { model: existing.inner.model, thinkingLevel: existing.inner.agent.state?.thinkingLevel };
+  if (persistedFile) {
+    const manager = SessionManager.open(persistedFile, undefined);
+    if (selection) appendSessionAgent(manager, selection.agent);
+    else appendClearedSessionAgent(manager);
+    if (selection?.tools !== undefined) appendSessionToolSelection(manager, selection.tools);
+    else appendClearedSessionToolSelection(manager);
+  }
+  invalidateSessionListCache();
+  await existing.shutdown();
+
+  if (persistedFile) {
+    const started = await startRpcSession(sessionId, persistedFile, undefined);
+    return { session: started.session, sessionId: started.realSessionId, recreated: true };
+  }
+
+  const started = await startRpcSession(`__recreate__${randomUUID()}`, "", sessionCwd, {
+    ...(selection ? { agent: selection.agent.id } : {}),
     ...(model ? { initialModel: { provider: model.provider, modelId: model.id } } : {}),
     allowInitialModelFallback: true,
     ...(isThinkingLevel(currentThinkingLevel)
@@ -735,9 +850,9 @@ export async function startRpcSession(
   options: RpcSessionStartOptions = {},
 ): Promise<{ session: AgentSessionWrapper; realSessionId: string }> {
   const { initialModel, allowInitialModelFallback, thinkingLevel } = options;
-  const requestedToolNames = options.toolNames === undefined
-    ? undefined
-    : validateSessionToolSelection(options.toolNames);
+  const requestedToolNames = options.agent === undefined && options.toolNames !== undefined
+    ? validateSessionToolSelection(options.toolNames)
+    : undefined;
   const registry = getRegistry();
   const locks = getLocks();
 
@@ -777,6 +892,19 @@ export async function startRpcSession(
   }
   const sessionCwd = sessionManager.getCwd();
   const sessionEntries = sessionManager.getEntries();
+  let requestedAgent: ResolvedSessionAgent | undefined;
+  if (!sessionFile && options.agent !== undefined) {
+    requestedAgent = resolveSessionAgent(sessionCwd, options.agent);
+    if (!requestedAgent) throw refusal(`Unknown agent: ${options.agent}`, 400);
+    if (requestedAgent.kind === "custom" && requestedAgent.tools !== undefined) {
+      const tools = validateSessionToolSelection(requestedAgent.tools);
+      if (tools.length === 0) throw refusal(`Custom agent "${requestedAgent.label}" cannot be chat-only`, 400);
+      requestedAgent = { ...requestedAgent, tools };
+    }
+  }
+  const persistedAgentEntry = readSessionAgentEntry(sessionEntries);
+  const agentInstructions = requestedAgent?.instructions
+    ?? (sessionFile ? persistedAgentEntry?.instructions : undefined);
   const hasPersistedSubagentSnapshot = sessionFile && hasSubagentResourceSnapshot(sessionEntries);
   const subagentResources = sessionFile
     ? readSubagentSessionResources(sessionEntries)
@@ -790,12 +918,21 @@ export async function startRpcSession(
   const parentModelRuntime = subagentResources
     ? options.parentModelRuntime ?? openParentModelRuntime(sessionEntries)
     : undefined;
+  const requestedAgentToolNames = requestedAgent
+    ? requestedAgent.kind === "builtin"
+      ? getToolNamesForPreset(requestedAgent.toolPreset ?? "configured")
+      : requestedAgent.tools
+    : undefined;
+  const effectiveRequestedToolNames = requestedAgent ? requestedAgentToolNames : requestedToolNames;
   const persistedToolNames = subagentResources
     ? undefined
     : readSessionToolSelection(sessionEntries);
-  const pinnedToolNames = subagentResources?.tools ?? persistedToolNames ?? requestedToolNames;
-  if (!subagentResources && persistedToolNames === undefined && requestedToolNames !== undefined) {
-    appendSessionToolSelection(sessionManager, requestedToolNames);
+  const pinnedToolNames = subagentResources?.tools ?? persistedToolNames ?? effectiveRequestedToolNames;
+  if (!subagentResources && persistedToolNames === undefined && effectiveRequestedToolNames !== undefined) {
+    appendSessionToolSelection(sessionManager, effectiveRequestedToolNames);
+  }
+  if (!sessionFile && requestedAgent) {
+    appendSessionAgent(sessionManager, requestedAgent);
   }
   const subagentLoadsResources = Boolean(
     subagentResources?.loadExtensions || subagentResources?.loadSkills || subagentResources?.codemode || subagentResources?.mcp,
@@ -804,6 +941,16 @@ export async function startRpcSession(
   // A side chat (ADR 0007) starts as a normal session, or as Chat only, with fewer tools.
   const isSideChat = hasSideMetadata(sessionEntries);
   if (isSideChat && !readSideRelation(sessionEntries)) throw new Error("Invalid side chat metadata");
+  const sessionAgentState: SessionAgentState | null = subagentResources || isSideChat
+    ? null
+    : requestedAgent
+      ? { id: requestedAgent.id, name: requestedAgent.name, kind: requestedAgent.kind, source: requestedAgent.source }
+      : persistedAgentEntry
+        ? sessionAgentStateFromEntry(persistedAgentEntry)
+        : null;
+  const normalAgentInstructions = !subagentResources && !chatOnly && !isSideChat
+    ? agentInstructions
+    : undefined;
   const sideChatTools = isSideChat && !chatOnly;
   const sideSystemMessages = sideChatTools
     ? sessionManager.getBranch().flatMap((entry) => (
@@ -962,6 +1109,9 @@ export async function startRpcSession(
         : chatOnly
           ? { ...CHAT_ONLY_RESOURCE_LOADER_OPTIONS, extensionFactories: [exactSystemPromptExtension] }
         : {
+            ...(normalAgentInstructions ? {
+              appendSystemPromptOverride: (base: string[]) => [...base, normalAgentInstructions],
+            } : {}),
             extensionFactories: [
               llamaCppExtension,
               ...(builtins?.extensions ?? sideBuiltins),
@@ -1147,6 +1297,7 @@ export async function startRpcSession(
       : undefined;
     const wrapper = new AgentSessionWrapper(inner, {
       webPlugins,
+      ...(sessionAgentState ? { agent: sessionAgentState } : {}),
       rememberWebCards: !chatOnly && !subagentResources && !isSideChat,
       exactSystemPrompt,
       chatOnly,

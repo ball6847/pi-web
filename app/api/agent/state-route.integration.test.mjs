@@ -54,3 +54,42 @@ test("status reads of a session's state leave out its system prompt (#1302)", as
   assert.ok(full.bytes > 300_000);
   assert.ok(status.bytes < 2_000);
 });
+
+test("cold session state reads surface the persisted custom agent after the wrapper is gone", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-web-agent-cold-state-"));
+  const previousDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  t.after(async () => {
+    if (previousDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousDir;
+    await rm(dir, { recursive: true, force: true });
+  });
+  const cwd = join(dir, "project");
+  await mkdir(cwd);
+  await writeFile(join(dir, "settings.json"), "{}");
+  await writeFile(join(dir, "preset.jsonc"), `{
+    "presets": {
+      "demo": {
+        "tools": ["read", "grep"],
+        "instructions": "COLD_REOPEN_AGENT_INSTRUCTION_MARKER",
+      },
+    },
+  }`);
+
+  const { startRpcSession } = await jiti.import("../../../lib/rpc-manager.ts");
+  const { writeUnflushedSession } = await jiti.import("../../../lib/session-file-write.ts");
+  const { GET } = await jiti.import("../sessions/[id]/state/route.ts");
+  const started = await startRpcSession("__new__agent-cold-state", "", cwd, { agent: "preset:demo" });
+  const id = started.realSessionId;
+  const sessionFile = started.session.sessionFile;
+  assert.ok(sessionFile);
+  assert.equal(writeUnflushedSession(started.session.inner.sessionManager, sessionFile), true);
+  await started.session.shutdown();
+
+  const response = await GET(new Request(`http://localhost/api/sessions/${id}/state`), { params: Promise.resolve({ id }) });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    running: false,
+    state: { agent: { id: "preset:demo", name: "demo", kind: "custom", source: "preset" } },
+  });
+});

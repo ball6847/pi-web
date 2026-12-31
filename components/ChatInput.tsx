@@ -56,6 +56,10 @@ import { usePrimaryModifier } from "@/hooks/usePrimaryModifier";
 import { useChatAppearance } from "@/hooks/useChatAppearance";
 import { useFontPreferences } from "@/hooks/useFontPreferences";
 import type { ToolPreset } from "@/lib/tool-presets";
+import { sessionAgentLabelForId, type SessionAgentSummary } from "@/lib/session-agent-shared";
+import { orderAgentChoices } from "@/lib/agent-menu";
+import { useAgentMenu } from "@/hooks/useAgentMenu";
+import { AgentMenuList } from "./AgentMenuList";
 import { SelectorRow } from "./SelectorRow";
 import { ModelSelector, type ModelSelectorOption } from "./ModelSelector";
 import { showCompletionMenu, subscribeUpwardMenuMaxHeight } from "@/lib/composer-menus";
@@ -139,6 +143,12 @@ interface Props {
   compactResult?: CompactResultInfo | null;
   toolPreset?: ToolPreset;
   onToolPresetChange?: (preset: ToolPreset) => void;
+  /** Fresh composer agent choices: shown in place of the tool preset dropdown. */
+  agentChoices?: SessionAgentSummary[];
+  selectedAgentId?: string;
+  onAgentChange?: (agentId: string) => void;
+  /** Existing custom-agent session label, shown instead of a tool preset label. */
+  activeAgentLabel?: string;
   thinkingLevel?: "auto" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
   /** New session has not committed a thinking level; the button still shows the resolved default. */
   isAutoThinkingSelection?: boolean;
@@ -468,6 +478,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   onSend, onAbort, onScrollTranscript, onSteer, onSideChat, onFollowUp, isStreaming, model, isAutoModelSelection, modelNames, modelList, modelError, missingCwd, onForkMissingCwd, modelScopeWarnings, allModelList, onLoadAllModels, onModelChange, modelSwitching,
   defaultModel, onSetDefaultModel,
   onCompact, onAbortCompaction, isCompacting, compactError, onDismissCompactError, compactResult, toolPreset, onToolPresetChange,
+  agentChoices, selectedAgentId, onAgentChange, activeAgentLabel,
   thinkingLevel, isAutoThinkingSelection = false, onThinkingLevelChange, availableThinkingLevels, thinkingLevelMap,
   savedDefaultThinkingLevel, onSetDefaultThinkingLevel,
   retryInfo, queuedMessages, inputHistory = [], onRecallQueue,
@@ -1827,6 +1838,17 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   })();
   const rawToolPresetLabel = Object.entries(TOOL_PRESET_MAP).find(([, v]) => v === (toolPreset ?? "configured"))?.[0] ?? "configured";
   const toolPresetLabel = rawToolPresetLabel === "chat-only" ? t("chat.chatOnly") : rawToolPresetLabel;
+  const showAgentMenu = Boolean(!compact && agentChoices?.length && onAgentChange);
+  const orderedAgentChoices = showAgentMenu && agentChoices ? orderAgentChoices(agentChoices) : [];
+  const selectedAgent = orderedAgentChoices.find((agent) => agent.id === selectedAgentId);
+  const agentMenuLabel = selectedAgent?.label
+    ?? (selectedAgentId ? sessionAgentLabelForId(selectedAgentId) : undefined)
+    ?? toolPresetLabel;
+  const agentMenu = useAgentMenu({
+    count: orderedAgentChoices.length,
+    onSelect: (agentId) => onAgentChange?.(agentId),
+  });
+  const closeAgentMenu = agentMenu.close;
 
   // Close dropdowns on outside click
   useEffect(() => {
@@ -1851,7 +1873,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   useEffect(() => {
     if (!isStreaming) return;
     setToolDropdownOpen(false);
-  }, [isStreaming]);
+    closeAgentMenu(false);
+  }, [closeAgentMenu, isStreaming]);
 
   // Set in the commit that swaps Stop for Compact, before any click can reach it.
   const runEndedAtRef = useRef(Number.NEGATIVE_INFINITY);
@@ -3003,7 +3026,91 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 )}
               </div>
             )}
-            {!isStreaming && onToolPresetChange && (
+            {!isStreaming && showAgentMenu && (
+              <div style={{
+                position: isMobile ? "static" : "relative",
+              }}>
+                <button
+                  ref={agentMenu.buttonRef}
+                  type="button"
+                  onClick={(e) => { if (!isStreaming && !isStrayClick(e)) agentMenu.toggle(); }}
+                  onKeyDown={agentMenu.onButtonKeyDown}
+                  disabled={isStreaming}
+                  title={`Change agent: ${agentMenuLabel}`}
+                  aria-label="Change agent"
+                  aria-haspopup="menu"
+                  aria-expanded={agentMenu.open}
+                  style={{
+                    display: "flex", alignItems: "center", justifyContent: "center", gap: 5,
+                    padding: isMobile ? "0 10px" : "8px 12px",
+                    width: isMobile ? "auto" : undefined,
+                    height: controlSize,
+                    background: agentMenu.open ? "var(--bg-hover)" : "none",
+                    border: "none",
+                    borderRadius: 9,
+                    color: "var(--text-muted)",
+                    cursor: isStreaming ? "not-allowed" : "pointer",
+                    fontSize: 12,
+                    opacity: isStreaming ? 0.5 : 1,
+                  }}
+                  onMouseEnter={(e) => {
+                    if (isStreaming) return;
+                    e.currentTarget.style.background = "var(--bg-hover)";
+                    e.currentTarget.style.color = "var(--text)";
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.background = agentMenu.open ? "var(--bg-hover)" : "none";
+                    e.currentTarget.style.color = "var(--text-muted)";
+                  }}
+                >
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
+                  </svg>
+                  {(!isMobile || controlsMenuOpen) && <span style={{ whiteSpace: "nowrap" }}>{agentMenuLabel}</span>}
+                </button>
+                {agentMenu.open && (
+                  <AgentMenuList
+                    choices={orderedAgentChoices}
+                    selectedAgentId={selectedAgentId}
+                    onOptionClick={agentMenu.onOptionClick}
+                    onKeyDown={agentMenu.onMenuKeyDown}
+                    menuRef={agentMenu.menuRef}
+                    isMobile={isMobile}
+                  />
+                )}
+              </div>
+            )}
+            {!compact && !showAgentMenu && activeAgentLabel && (
+              <div style={{
+                position: isMobile ? "static" : "relative",
+              }}>
+                <button
+                  type="button"
+                  disabled
+                  title={`Agent: ${activeAgentLabel}`}
+                  aria-label={`Agent: ${activeAgentLabel}`}
+                  style={{
+                    display: "flex", alignItems: "center", justifyContent: "center", gap: 5,
+                    padding: isMobile ? "0 10px" : "8px 12px",
+                    width: isMobile ? "auto" : undefined,
+                    height: controlSize,
+                    background: "none",
+                    border: "none",
+                    borderRadius: 9,
+                    color: "var(--text-muted)",
+                    cursor: "default",
+                    fontSize: 12,
+                    opacity: 1,
+                  }}
+                >
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
+                  </svg>
+                  {(!isMobile || controlsMenuOpen) && <span style={{ whiteSpace: "nowrap" }}>{activeAgentLabel}</span>}
+                </button>
+              </div>
+            )}
+            {!isStreaming && !showAgentMenu && !activeAgentLabel && onToolPresetChange && (
               <div ref={toolDropdownRef} style={{
                 // On a phone the menu opens from the strip's right edge, not
                 // the button's: its preset descriptions are wider than the room
