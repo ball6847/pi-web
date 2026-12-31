@@ -80,6 +80,14 @@ export interface KanbanBoard {
  * for whoever works the card next. Kept in its own table (never on the card
  * row), read per card, and never part of the board payload.
  */
+export type KanbanAttachment = {
+  id: string;
+  boardId: string;
+  contentType: string;
+  size: number;
+  url: string;
+};
+
 export interface KanbanComment {
   id: string;
   cardId: string;
@@ -90,6 +98,7 @@ export interface KanbanComment {
   sessionTitle: string | null;
   body: string;
   createdAt: number;
+  attachments?: KanbanAttachment[];
 }
 
 /** What `GET /api/kanban/comments` answers: one card's thread, oldest first. */
@@ -270,7 +279,7 @@ export type KanbanAction =
  * (plus one revision bump), so both kinds of write share one queue.
  */
 export type KanbanCommentAction =
-  | { action: "add-comment"; cardId: string; body: string }
+  | { action: "add-comment"; cardId: string; body: string; attachmentIds?: string[] }
   | { action: "delete-comment"; cardId: string; commentId: string };
 
 /** Everything `POST /api/kanban` accepts. */

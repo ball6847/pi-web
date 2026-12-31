@@ -152,8 +152,8 @@ test("GET maps a paged kanban-core comment page and forwards limit and before", 
   assert.deepEqual(result.body, {
     cardId: "card-1",
     comments: [
-      coreComment(),
-      coreComment({ id: "comment-2", author: "user", sessionId: null, sessionTitle: null, body: "Second", createdAt: 34 }),
+      { ...coreComment(), attachments: [] },
+      { ...coreComment({ id: "comment-2", author: "user", sessionId: null, sessionTitle: null, body: "Second", createdAt: 34 }), attachments: [] },
     ],
     total: 4,
     revision: 15,
@@ -163,6 +163,36 @@ test("GET maps a paged kanban-core comment page and forwards limit and before", 
     ["GET", `/boards/${BOARD_ID}/cards/card-1/comments?limit=25&before=comment%2F9`],
   ]);
   assert.equal(f.requests[1].headers.authorization, `Bearer ${API_KEY}`);
+});
+
+test("GET normalizes legacy comments to empty attachments and maps attachment metadata", async (t) => {
+  const attachment = {
+    id: "att-1",
+    boardId: BOARD_ID,
+    contentType: "image/png",
+    size: 12,
+    url: `/boards/${BOARD_ID}/attachments/att-1`,
+  };
+  const f = await fixture(t, resolveThen((request) => {
+    if (request.path.startsWith(`/boards/${BOARD_ID}/cards/card-1/comments`)) {
+      return {
+        status: 200,
+        body: commentsPage({
+          comments: [
+            coreComment(),
+            coreComment({ id: "comment-2", attachments: [attachment] }),
+          ],
+        }),
+      };
+    }
+    return { status: 500, body: { ok: false, code: "internal", error: "unexpected request" } };
+  }));
+
+  const result = await getComments(f.project);
+
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body.comments[0].attachments, []);
+  assert.deepEqual(result.body.comments[1].attachments, [attachment]);
 });
 
 test("GET defaults the comment page limit and rejects invalid limit or before", async (t) => {
