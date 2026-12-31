@@ -96,6 +96,11 @@ export async function renderSession(t, {
     if (api !== "api") return {};
     const sid = rawId && decodeURIComponent(rawId);
     if (area === "models") return server.models;
+    if (area === "agents") {
+      const agents = typeof server.agents === "function" ? await server.agents() : server.agents;
+      if (agents instanceof Response) return agents;
+      return Array.isArray(agents) ? { agents } : {};
+    }
     if (area === "agent" && sid === "new") return { sessionId: server.newSessionId };
     if (area === "agent" && sub === "lease") return { success: true, running: false, awaitingInput: false, subagentsActive: false };
     if (area === "agent" && sid && !sub && command) {
