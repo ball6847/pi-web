@@ -2,7 +2,7 @@ import { execFile } from "child_process";
 import { promisify } from "util";
 import type { createKanbanCoreClient, KanbanCoreFailure, KanbanCoreResult } from "./kanban-core-client";
 import { errorMessage } from "./errors";
-import { lookupKanbanBinding } from "./kanban-bindings";
+import { resolveKanbanBinding } from "./kanban-bindings";
 
 const execFileAsync = promisify(execFile);
 
@@ -141,14 +141,17 @@ export function createKanbanCoreProjectResolver(
   ): Promise<KanbanCoreBoardResolutionResult> {
     let binding;
     try {
-      binding = await lookupKanbanBinding(cwd, deps.agentDir);
+      binding = await resolveKanbanBinding(cwd, deps.agentDir);
     } catch (error) {
       return { ok: false, code: "refused", error: errorMessage(error) };
     }
-    if (binding) return verifyBoundBoard(binding.boardId);
+    if (binding && binding.kind !== "ancestor") return verifyBoundBoard(binding.boardId);
 
     const remoteUrl = await readGitRemoteUrl(cwd, runGit);
-    if (!remoteUrl) return { ok: false, code: "refused", error: NO_REMOTE_ERROR, source: "none" };
+    if (!remoteUrl) {
+      if (binding) return verifyBoundBoard(binding.boardId);
+      return { ok: false, code: "refused", error: NO_REMOTE_ERROR, source: "none" };
+    }
     const resolved = await resolveBoardId(remoteUrl);
     if (resolved.ok) {
       return { ok: true, data: { boardId: resolved.data.boardId, remoteUrl, source: "git" } };

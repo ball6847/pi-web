@@ -174,6 +174,53 @@ test("GET reports none for an unbound non-git path without calling kanban-core",
   assert.equal(f.requests.some((request) => request.path === "/projects/resolve"), false);
 });
 
+test("GET reports git resolution when an ancestor binding is shadowed by a nested repo remote", async (t) => {
+  const f = await fixture(t);
+  const nested = join(f.project, "nested");
+  fs.mkdirSync(nested);
+  execFileSync("git", ["init", "-q", nested]);
+  execFileSync("git", ["-C", nested, "remote", "add", "origin", REMOTE]);
+  allowFileRoot(nested);
+  fs.writeFileSync(f.bindingsFile, JSON.stringify({ version: 1, projects: { [f.project]: { boardId: "board-1" } } }));
+  f.requests.length = 0;
+
+  const result = await getBinding(nested);
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body, {
+    ok: true,
+    binding: {
+      boardId: null,
+      source: "auto",
+      resolvedBoardId: "board-auto",
+      resolvedRemoteUrl: REMOTE,
+      resolvedSource: "git",
+    },
+    boards: BOARDS,
+  });
+  assert.deepEqual(f.requests.map((request) => `${request.method} ${request.path}`), [
+    "POST /projects/resolve",
+    "GET /boards",
+  ]);
+});
+
+test("GET reports a bound board for an ancestor binding when the nested path has no git remote", async (t) => {
+  const f = await fixture(t, { git: false });
+  const nested = join(f.project, "nested");
+  fs.mkdirSync(nested);
+  allowFileRoot(nested);
+  fs.writeFileSync(f.bindingsFile, JSON.stringify({ version: 1, projects: { [f.project]: { boardId: "board-1" } } }));
+  f.requests.length = 0;
+
+  const result = await getBinding(nested);
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body, {
+    ok: true,
+    binding: { boardId: "board-1", source: "bound", resolvedBoardId: "board-1", resolvedSource: "bound" },
+    boards: BOARDS,
+  });
+  assert.deepEqual(f.requests.map((request) => `${request.method} ${request.path}`), ["GET /boards"]);
+});
+
 test("PUT sets and clears a binding on disk and GET follows it", async (t) => {
   const f = await fixture(t);
 

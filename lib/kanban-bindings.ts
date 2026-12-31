@@ -22,6 +22,12 @@ export interface KanbanBindingMatch {
   boardId: string;
 }
 
+export type KanbanBindingMatchKind = "exact" | "project-root" | "ancestor";
+
+export interface KanbanBindingResolution extends KanbanBindingMatch {
+  kind: KanbanBindingMatchKind;
+}
+
 const LOCK_OPTIONS = {
   realpath: false,
   retries: { retries: 10, factor: 2, minTimeout: 20, maxTimeout: 500 },
@@ -169,8 +175,13 @@ export async function kanbanProjectKey(cwd: string): Promise<string> {
   return canonicalKanbanPath(project.projectRoot);
 }
 
-function findAtOrAbove(projects: Record<string, KanbanPathBinding>, path: string): KanbanBindingMatch | null {
-  let current = path;
+function bindingAt(projects: Record<string, KanbanPathBinding>, key: string): KanbanBindingMatch | null {
+  const entry = projects[key];
+  return entry ? { key, boardId: entry.boardId } : null;
+}
+
+function findAncestorBinding(projects: Record<string, KanbanPathBinding>, path: string): KanbanBindingMatch | null {
+  let current = dirname(path);
   for (;;) {
     const entry = projects[current];
     if (entry) return { key: current, boardId: entry.boardId };
@@ -178,6 +189,59 @@ function findAtOrAbove(projects: Record<string, KanbanPathBinding>, path: string
     if (parent === current) return null;
     current = parent;
   }
+}
+
+function longestAncestorBinding(
+  projects: Record<string, KanbanPathBinding>,
+  anchors: readonly string[],
+): KanbanBindingMatch | null {
+  let longest: KanbanBindingMatch | null = null;
+  for (const anchor of anchors) {
+    const match = findAncestorBinding(projects, anchor);
+    if (match && (!longest || match.key.length > longest.key.length)) longest = match;
+  }
+  return longest;
+}
+
+/**
+ * Exact canonical cwd binding, else the project-root binding (worktrees share
+ * the main repo root), else the longest ancestor directory binding. Callers
+ * must treat the ancestor kind as a fallback behind git remote detection.
+ */
+export async function resolveKanbanBindingIn(
+  bindings: KanbanBindingsFile,
+  cwd: string,
+): Promise<KanbanBindingResolution | null> {
+  const projects = bindings.projects;
+  const canonical = canonicalKanbanPath(cwd);
+  const exact = bindingAt(projects, canonical);
+  if (exact) return { ...exact, kind: "exact" };
+
+  const anchors = [canonical];
+  const inferred = inferRemovedWorktree(canonical);
+  if (inferred) {
+    const inferredKey = canonicalKanbanPath(inferred.projectRoot);
+    if (inferredKey !== canonical) {
+      anchors.push(inferredKey);
+      const onInferredRoot = bindingAt(projects, inferredKey);
+      if (onInferredRoot) return { ...onInferredRoot, kind: "project-root" };
+    }
+  }
+
+  const project = await resolveProject(cwd);
+  const projectKey = canonicalKanbanPath(project.projectRoot);
+  if (projectKey !== canonical) {
+    if (!anchors.includes(projectKey)) anchors.push(projectKey);
+    const onProjectRoot = bindingAt(projects, projectKey);
+    if (onProjectRoot) return { ...onProjectRoot, kind: "project-root" };
+  }
+
+  const ancestor = longestAncestorBinding(projects, anchors);
+  return ancestor ? { ...ancestor, kind: "ancestor" } : null;
+}
+
+function withoutKind(resolution: KanbanBindingResolution | null): KanbanBindingMatch | null {
+  return resolution ? { key: resolution.key, boardId: resolution.boardId } : null;
 }
 
 /**
@@ -188,30 +252,20 @@ export async function lookupKanbanBindingIn(
   bindings: KanbanBindingsFile,
   cwd: string,
 ): Promise<KanbanBindingMatch | null> {
-  const canonical = canonicalKanbanPath(cwd);
-  const exact = bindings.projects[canonical];
-  if (exact) return { key: canonical, boardId: exact.boardId };
+  return withoutKind(await resolveKanbanBindingIn(bindings, cwd));
+}
 
-  const inferred = inferRemovedWorktree(canonical);
-  if (inferred) {
-    const root = canonicalKanbanPath(inferred.projectRoot);
-    const onRoot = findAtOrAbove(bindings.projects, root);
-    if (onRoot) return onRoot;
-  }
-
-  const onCwd = findAtOrAbove(bindings.projects, canonical);
-  if (onCwd) return onCwd;
-
-  const project = await resolveProject(cwd);
-  const projectKey = canonicalKanbanPath(project.projectRoot);
-  if (projectKey === canonical) return null;
-  return findAtOrAbove(bindings.projects, projectKey);
+export async function resolveKanbanBinding(
+  cwd: string,
+  agentDir = getAgentDir(),
+): Promise<KanbanBindingResolution | null> {
+  const bindings = await readKanbanBindings(agentDir);
+  return resolveKanbanBindingIn(bindings, cwd);
 }
 
 export async function lookupKanbanBinding(
   cwd: string,
   agentDir = getAgentDir(),
 ): Promise<KanbanBindingMatch | null> {
-  const bindings = await readKanbanBindings(agentDir);
-  return lookupKanbanBindingIn(bindings, cwd);
+  return withoutKind(await resolveKanbanBinding(cwd, agentDir));
 }

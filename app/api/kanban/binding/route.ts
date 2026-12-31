@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { errorMessage } from "@/lib/errors";
-import { kanbanProjectKey, lookupKanbanBinding, setKanbanBinding } from "@/lib/kanban-bindings";
+import { kanbanProjectKey, resolveKanbanBinding, setKanbanBinding } from "@/lib/kanban-bindings";
 import { createKanbanCoreClient } from "@/lib/kanban-core-client";
 import { KANBAN_CORE_CONFIG_ERROR, readKanbanCoreConfig } from "@/lib/kanban-core-config";
 import { readGitRemoteUrl } from "@/lib/kanban-core-project";
@@ -33,18 +33,26 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 async function bindingResponse(cwd: string): Promise<KanbanBindingResponse> {
-  const match = await lookupKanbanBinding(cwd);
-  const binding: KanbanBindingState = match
-    ? { boardId: match.boardId, source: "bound", resolvedBoardId: match.boardId, resolvedSource: "bound" }
+  const match = await resolveKanbanBinding(cwd);
+  const authoritative = match && match.kind !== "ancestor" ? match : null;
+  const binding: KanbanBindingState = authoritative
+    ? { boardId: authoritative.boardId, source: "bound", resolvedBoardId: authoritative.boardId, resolvedSource: "bound" }
     : { boardId: null, source: "auto" };
 
   const config = readKanbanCoreConfig();
   const client = config ? createKanbanCoreClient(config) : null;
 
-  if (!match) {
+  if (!authoritative) {
     const remoteUrl = await readGitRemoteUrl(cwd);
     if (!remoteUrl) {
-      binding.resolvedSource = "none";
+      if (match) {
+        binding.boardId = match.boardId;
+        binding.source = "bound";
+        binding.resolvedBoardId = match.boardId;
+        binding.resolvedSource = "bound";
+      } else {
+        binding.resolvedSource = "none";
+      }
     } else {
       binding.resolvedRemoteUrl = remoteUrl;
       binding.resolvedSource = "git";
