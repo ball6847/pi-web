@@ -638,6 +638,81 @@ test("renders the read-only tool preset as the active selection", () => {
   assert.match(html, />read-only<\/span>/);
 });
 
+test("renders the fresh composer Agent dropdown instead of the tool preset menu", () => {
+  const agentChoices = [
+    { id: "builtin:configured", name: "configured", label: "From settings", description: "Follow the tools enabled in settings", kind: "builtin", source: "builtin", toolPreset: "configured", hasInstructions: false },
+    { id: "builtin:none", name: "none", label: "Chat only", description: "Chat with the model, no tools", kind: "builtin", source: "builtin", toolPreset: "none", tools: [], hasInstructions: false },
+    { id: "preset:martin-fowler", name: "martin-fowler", label: "Martin Fowler", description: "Custom agent preset", kind: "custom", source: "preset", tools: ["read"], hasInstructions: true },
+  ];
+  const html = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      null,
+      React.createElement(ChatInput, {
+        onSend() {},
+        onAbort() {},
+        onToolPresetChange() {},
+        onAgentChange() {},
+        isStreaming: false,
+        toolPreset: "configured",
+        agentChoices,
+        selectedAgentId: "builtin:configured",
+      }),
+    ),
+  );
+
+  assert.match(html, /title="Change agent: From settings"/);
+  assert.match(html, /aria-label="Change agent"/);
+  assert.match(html, />From settings<\/span>/);
+  assert.doesNotMatch(html, /Change tool preset/);
+  const source = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
+  assert.match(source, /agent\.kind === "builtin"/);
+  assert.match(source, /onAgentChange\?\.\(agent\.id\)/);
+});
+
+test("renders a selected custom agent label in the Agent dropdown", () => {
+  const html = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      null,
+      React.createElement(ChatInput, {
+        onSend() {},
+        onAbort() {},
+        onToolPresetChange() {},
+        onAgentChange() {},
+        isStreaming: false,
+        toolPreset: "configured",
+        agentChoices: [
+          { id: "preset:martin-fowler", name: "martin-fowler", label: "Martin Fowler", description: "Custom agent preset", kind: "custom", source: "preset", hasInstructions: true },
+        ],
+        selectedAgentId: "preset:martin-fowler",
+      }),
+    ),
+  );
+  assert.match(html, /title="Change agent: Martin Fowler"/);
+  assert.match(html, />Martin Fowler<\/span>/);
+});
+
+test("shows an active custom agent label on an existing session instead of a tool preset label", () => {
+  const html = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      null,
+      React.createElement(ChatInput, {
+        onSend() {},
+        onAbort() {},
+        onToolPresetChange() {},
+        isStreaming: false,
+        toolPreset: "configured",
+        activeAgentLabel: "QA Engineer",
+      }),
+    ),
+  );
+  assert.match(html, /title="Change tool preset: QA Engineer"/);
+  assert.match(html, />QA Engineer<\/span>/);
+  assert.doesNotMatch(html, />configured<\/span>/);
+});
+
 test("renders the empty tool preset as Chat only", () => {
   const html = renderToStaticMarkup(
     React.createElement(

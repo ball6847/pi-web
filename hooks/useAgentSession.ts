@@ -34,6 +34,14 @@ import { fromLoadedStart, VISIBLE_PAGE_SIZE } from "@/lib/chat-lazy-load";
 import type { EntryLabels } from "@/lib/entry-labels";
 import { clearDraft, getDraft, holdStoredDraft, parkedNewSessionDraftKey, rekeyDraft, restoreDraftSubmission, setDraft, type ChatDraft } from "@/lib/draft-store";
 import { getPreferredToolPreset, setPreferredToolPreset } from "@/lib/tool-preset-preference";
+import { getPreferredCustomAgent, setPreferredCustomAgent } from "@/lib/session-agent-preference";
+import {
+  builtinSessionAgentSummaries,
+  sessionAgentLabel,
+  sessionAgentLabelForId,
+  type SessionAgentState,
+  type SessionAgentSummary,
+} from "@/lib/session-agent-shared";
 import { workspaceKeyOf } from "@/lib/workspace-memory";
 import { CONFIGURED_TOOL_PRESET, getPresetFromToolNames, getToolNamesForPreset, type ToolEntry, type ToolPreset } from "@/lib/tool-presets";
 import type { SessionStatsInfo } from "@/lib/pi-types";
@@ -116,6 +124,7 @@ type AgentStateResponse = {
   extensionFooter?: string[] | null;
   extensionHeader?: string[] | null;
   queuedMessages?: { steering?: string[]; followUp?: string[] } | null;
+  agent?: SessionAgentState | null;
 };
 
 export interface QueuedMessages {
@@ -393,6 +402,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [bashRunning, setBashRunning] = useState(false);
   const [pendingBash, setPendingBash] = useState<PendingBash | null>(null);
   const [toolPreset, setToolPreset] = useState<ToolPreset>(CONFIGURED_TOOL_PRESET);
+  const [agents, setAgents] = useState<SessionAgentSummary[]>(() => builtinSessionAgentSummaries());
+  const [agentsLoadedForCwd, setAgentsLoadedForCwd] = useState<string | null>(null);
+  const [customAgentId, setCustomAgentId] = useState<string | null>(null);
+  const [sessionAgentState, setSessionAgentState] = useState<SessionAgentState | null>(null);
   const [promptMissingCwd, setPromptMissingCwd] = useState<string | null>(null);
   const [retryInfo, setRetryInfo] = useState<{ attempt: number; maxAttempts: number; errorMessage?: string } | null>(null);
   const [contextUsage, setContextUsage] = useState<{ percent: number | null; contextWindow: number; tokens: number | null } | null>(null);
@@ -591,6 +604,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const presetProjectKey = opts.projectKey ?? (session ? workspaceKeyOf(session) : newSessionCwd);
   const presetProjectKeyRef = useRef(presetProjectKey);
   const pickedToolPresetRef = useRef<ToolPreset | null>(null);
+  const pickedCustomAgentRef = useRef<string | null | undefined>(undefined);
   useLayoutEffect(() => {
     presetProjectKeyRef.current = presetProjectKey;
     if (!presetProjectKey) return;
@@ -603,9 +617,51 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     setToolPresetState(getPreferredToolPreset(presetProjectKey));
   }, [isNew, presetProjectKey, setToolPresetState]);
   useLayoutEffect(() => {
+    if (!presetProjectKey) return;
+    if (pickedCustomAgentRef.current !== undefined) {
+      setPreferredCustomAgent(presetProjectKey, pickedCustomAgentRef.current);
+      return;
+    }
+    if (!isNew || sessionIdRef.current || ensuringNewSessionRef.current) return;
+    setCustomAgentId(getPreferredCustomAgent(presetProjectKey));
+  }, [isNew, presetProjectKey]);
+  useLayoutEffect(() => {
     if (!existingSessionId || newSessionPromotedRef.current || !presetProjectKeyRef.current) return;
     setToolPresetState(getPreferredToolPreset(presetProjectKeyRef.current));
   }, [existingSessionId, setToolPresetState]);
+
+  useEffect(() => {
+    if (!isNew || !newSessionCwd) return;
+    let cancelled = false;
+    setAgents(builtinSessionAgentSummaries());
+    setAgentsLoadedForCwd(null);
+    fetch(`/api/agents?cwd=${encodeURIComponent(newSessionCwd)}`)
+      .then((res) => res.ok ? res.json() as Promise<{ agents?: unknown }> : null)
+      .then((data) => {
+        if (cancelled) return;
+        if (Array.isArray(data?.agents)) {
+          const list = data.agents.filter((agent): agent is SessionAgentSummary => (
+            typeof agent === "object" && agent !== null
+            && typeof (agent as { id?: unknown }).id === "string"
+            && typeof (agent as { label?: unknown }).label === "string"
+          ));
+          setAgents(list.length > 0 ? list : builtinSessionAgentSummaries());
+        }
+        setAgentsLoadedForCwd(newSessionCwd);
+      })
+      .catch(() => {
+        if (!cancelled) setAgentsLoadedForCwd(newSessionCwd);
+      });
+    return () => { cancelled = true; };
+  }, [isNew, newSessionCwd]);
+
+  useEffect(() => {
+    if (!isNew || !newSessionCwd || agentsLoadedForCwd !== newSessionCwd || !customAgentId) return;
+    if (agents.some((agent) => agent.id === customAgentId && agent.kind === "custom")) return;
+    setCustomAgentId(null);
+    if (pickedCustomAgentRef.current === customAgentId) pickedCustomAgentRef.current = null;
+    if (presetProjectKeyRef.current) setPreferredCustomAgent(presetProjectKeyRef.current, null);
+  }, [isNew, newSessionCwd, agentsLoadedForCwd, agents, customAgentId]);
 
   const composerDraftKey = session?.id ?? newSessionDraftKey ?? undefined;
 
@@ -882,6 +938,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         syncLiveModel(liveState);
         if (liveState) {
           applyLiveUsage(liveState, sid, runId, usageRequestId);
+          if (liveState.agent !== undefined) setSessionAgentState(liveState.agent);
           if (liveState.systemPrompt !== undefined) setSystemPrompt(liveState.systemPrompt ?? null);
           applyExtensionDisplays(liveState);
           if (liveState.queuedMessages !== undefined) setQueuedMessages(normalizeQueuedMessages(liveState.queuedMessages));
@@ -1024,15 +1081,16 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (selectedModel) setPendingModel(selectedModel);
       // Undefined means the user never overrode the loadout: omit the field entirely
       // so pi resolves settings.json defaultTools instead of being pinned to ours (#700).
+      const selectedCustomAgent = customAgentId;
       const toolNames = getToolNamesForPreset(toolPreset);
-      sessionToolsPinnedRef.current = toolNames !== undefined;
+      sessionToolsPinnedRef.current = selectedCustomAgent ? false : toolNames !== undefined;
       const res = await fetch("/api/agent/new", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           cwd: newSessionCwd,
           type: "ensure_session",
-          ...(toolNames !== undefined ? { toolNames } : {}),
+          ...(selectedCustomAgent ? { agent: selectedCustomAgent } : toolNames !== undefined ? { toolNames } : {}),
           ...(selectedModel ? { provider: selectedModel.provider, modelId: selectedModel.modelId } : {}),
           ...(selectedThinkingLevel
             ? { thinkingLevel: selectedThinkingLevel }
@@ -1065,7 +1123,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } finally {
       ensuringNewSessionRef.current = null;
     }
-  }, [applyNewSessionStartState, isNew, newSessionCwd, toolPreset, newSessionModelOverrideRef, setPendingModel, thinkingLevelOverrideRef]);
+  }, [applyNewSessionStartState, isNew, newSessionCwd, toolPreset, customAgentId, newSessionModelOverrideRef, setPendingModel, thinkingLevelOverrideRef]);
 
   // Opening the System or Tools panel may initialize an otherwise dormant
   // session. This is deliberately a non-prompt command: it creates no message
@@ -2645,6 +2703,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       ]);
       if (sessionHookMountedRef.current && sessionIdRef.current === activeSessionId) {
         setSystemPrompt(state.systemPrompt ?? "");
+        if (state.agent !== undefined) setSessionAgentState(state.agent);
         syncLiveModel(state);
         // A tool change that kept the wrapper kept its extensions' displays too, and no event
         // will repeat them: the cleared ones come back from the state.
@@ -2654,6 +2713,22 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       console.error("Failed to set tools:", e);
     }
   }, [applyExtensionDisplays, cancelEventStreamGrace, clearSlashCommands, closeEvents, dropExtensionUiRequests, loadTools, maintainEventsConnected, setToolPresetState, syncLiveModel]);
+
+  const handleAgentChange = useCallback(async (agentId: string) => {
+    const choice = agents.find((agent) => agent.id === agentId);
+    if (!choice) return;
+    if (choice.kind === "builtin") {
+      if (!choice.toolPreset) return;
+      pickedCustomAgentRef.current = null;
+      if (presetProjectKeyRef.current) setPreferredCustomAgent(presetProjectKeyRef.current, null);
+      setCustomAgentId(null);
+      await handleToolPresetChange(choice.toolPreset);
+      return;
+    }
+    pickedCustomAgentRef.current = agentId;
+    if (presetProjectKeyRef.current) setPreferredCustomAgent(presetProjectKeyRef.current, agentId);
+    setCustomAgentId(agentId);
+  }, [agents, handleToolPresetChange]);
 
   // What a session read with its state (`loadSession(…, includeState)`) says is
   // under way on the server: a run or command, a `!` command, a compaction. The
@@ -2680,6 +2755,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
     if (agentState?.state) {
       if (agentState.state.isCompacting !== undefined) setIsCompacting(agentState.state.isCompacting);
+      if (agentState.state.agent !== undefined) setSessionAgentState(agentState.state.agent);
       if (agentState.state.systemPrompt !== undefined) setSystemPrompt(agentState.state.systemPrompt ?? null);
       applyExtensionDisplays(agentState.state);
       if (agentState.state.queuedMessages !== undefined) setQueuedMessages(normalizeQueuedMessages(agentState.state.queuedMessages));
@@ -2836,6 +2912,18 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, [messages.length, contextUsage?.tokens, contextUsage?.percent, contextUsage?.contextWindow]);
 
   const thinkingLevel: ThinkingLevelOption = displayThinkingLevel ?? "auto";
+  const activeCustomAgentState = sessionAgentState?.kind === "custom" ? sessionAgentState : null;
+  const activeCustomAgentId = activeCustomAgentState?.id
+    ?? ((isNew || newSessionPromotedRef.current) ? customAgentId : null);
+  const selectedAgentId = activeCustomAgentId ?? `builtin:${toolPreset}`;
+  const activeCustomAgent = activeCustomAgentId
+    ? agents.find((agent) => agent.id === activeCustomAgentId && agent.kind === "custom")
+    : undefined;
+  const activeAgentLabel = activeCustomAgentId
+    ? activeCustomAgent?.label
+      ?? (activeCustomAgentState ? sessionAgentLabel(activeCustomAgentState.name) : undefined)
+      ?? sessionAgentLabelForId(activeCustomAgentId)
+    : undefined;
   const messageKeys = useMemo(
     () => messageRenderKeys(entryIds, messages.length, messageKeyAliases),
     [entryIds, messages.length, messageKeyAliases],
@@ -2845,6 +2933,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     // State
     data, loading, error, activeLeafId, messages, activeToolResults, toolClocks, entryIds, messageKeys, liveUserEntryIds, historyCursor, hasEarlierMessages, earlierTurnCount, streamingStore,
     agentRunning, modelNames, modelList, modelsListed, modelError, missingCwd, canForkMissingCwd, modelScopeWarnings, isModelScopeActive, allModelList, modelThinkingLevels, modelThinkingLevelMaps, newSessionModel, toolPreset, thinkingLevel,
+    agentChoices: agents, selectedAgentId, activeAgentLabel, handleAgentChange,
     retryInfo, contextUsage, systemPrompt, forkingEntryId,
     isCompacting, compactError, compactResult, currentModel, displayModel, modelSwitching, sessionStats, autoCompactionEnabled,
     slashCommands, slashCommandsLoading, queuedMessages,

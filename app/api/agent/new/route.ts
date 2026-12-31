@@ -8,6 +8,7 @@ import { startRpcSession } from "@/lib/rpc-manager";
 import { cwdMissingBody } from "@/lib/missing-cwd";
 import { isThinkingLevel } from "@/lib/thinking-levels";
 import { errorMessage, httpErrorStatus, refusal } from "@/lib/errors";
+import { resolveSessionAgent } from "@/lib/session-agents";
 
 function parseThinkingLevel(value: unknown): ThinkingLevel | undefined {
   if (value === undefined) return undefined;
@@ -46,18 +47,30 @@ export async function POST(req: Request) {
     }
 
     // Use a one-time key so startRpcSession's lock doesn't conflict with real session ids
-    const { provider, modelId, toolNames, thinkingLevel, ...promptCommand } = command as { provider?: string; modelId?: string; toolNames?: string[]; thinkingLevel?: unknown; [key: string]: unknown };
+    const { provider, modelId, toolNames, thinkingLevel, agent, ...promptCommand } = command as { provider?: string; modelId?: string; toolNames?: string[]; thinkingLevel?: unknown; agent?: unknown; [key: string]: unknown };
     if ((provider && !modelId) || (!provider && modelId)) {
       throw refusal("provider and modelId must be provided together", 400);
     }
     const explicitThinkingLevel = parseThinkingLevel(thinkingLevel);
+    let agentId: string | undefined;
+    if (agent !== undefined) {
+      if (typeof agent !== "string" || !agent.trim()) {
+        throw refusal("agent must be a non-empty string", 400);
+      }
+      agentId = agent.trim();
+      const resolvedAgent = resolveSessionAgent(cwd, agentId);
+      if (!resolvedAgent) throw refusal(`Unknown agent: ${agentId}`, 400);
+      if (resolvedAgent.kind === "custom" && resolvedAgent.tools !== undefined && resolvedAgent.tools.length === 0) {
+        throw refusal(`Custom agent "${resolvedAgent.label}" cannot be chat-only`, 400);
+      }
+    }
 
     // Must be unique per request: startRpcSession coalesces concurrent callers
     // that share a key onto one session. Date.now() (ms resolution) collides for
     // requests in the same millisecond, merging two new sessions into one.
     const tempKey = `__new__${randomUUID()}`;
     const { session, realSessionId } = await startRpcSession(tempKey, "", cwd, {
-      ...(toolNames ? { toolNames } : {}),
+      ...(agentId !== undefined ? { agent: agentId } : toolNames ? { toolNames } : {}),
       ...(provider && modelId ? { initialModel: { provider, modelId } } : {}),
       ...(explicitThinkingLevel ? { thinkingLevel: explicitThinkingLevel } : {}),
     });
