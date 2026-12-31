@@ -30,6 +30,14 @@ export interface KanbanCoreCard {
   updatedAt: number;
 }
 
+export interface KanbanCoreAttachment {
+  id: string;
+  boardId: string;
+  contentType: string;
+  size: number;
+  url: string;
+}
+
 export interface KanbanCoreLane {
   id: string;
   name: string;
@@ -76,6 +84,7 @@ export interface KanbanCoreComment {
   sessionTitle: string | null;
   body: string;
   createdAt: number;
+  attachments?: KanbanCoreAttachment[];
 }
 
 export type KanbanCoreActivityKind = "created" | "moved" | "title" | "description" | "linked" | "unlinked" | "lane-deleted";
@@ -235,6 +244,18 @@ export interface KanbanCoreResolveProjectResult {
   boardId: string;
 }
 
+export interface KanbanCoreAttachmentUpload {
+  ok: true;
+  attachment: KanbanCoreAttachment;
+}
+
+export interface KanbanCoreAttachmentDownload {
+  bytes: ArrayBuffer;
+  contentType: string;
+  contentLength: string | null;
+  cacheControl: string | null;
+}
+
 export interface KanbanCoreReadIdentity {
   deviceId?: string;
   sessionId?: string;
@@ -308,6 +329,7 @@ export interface KanbanCoreCommentRequest {
   deviceId?: string;
   sessionId?: string;
   sessionTitle?: string;
+  attachmentIds?: string[];
 }
 
 export interface KanbanCoreLinkCardRequest {
@@ -479,6 +501,62 @@ export function createKanbanCoreClient(config: KanbanCoreConfig, fetchImpl: type
 
     listBoards(): Promise<KanbanCoreResult<KanbanCoreBoardList>> {
       return request({ method: "GET", path: "/boards" });
+    },
+
+    async uploadAttachment(
+      boardId: string,
+      bytes: Uint8Array<ArrayBuffer>,
+      contentType: string,
+    ): Promise<KanbanCoreResult<KanbanCoreAttachmentUpload>> {
+      let response: Response;
+      try {
+        response = await fetchImpl(`${baseUrl}/boards/${encoded(boardId)}/attachments`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            accept: "application/json",
+            "content-type": contentType,
+          },
+          body: bytes,
+        });
+      } catch (error) {
+        return fail("internal", `kanban-core request failed: ${errorMessage(error)}`);
+      }
+      if (response.ok) return readSuccess<KanbanCoreAttachmentUpload>(response);
+      return readFailure(response);
+    },
+
+    async getAttachment(
+      boardId: string,
+      attachmentId: string,
+    ): Promise<KanbanCoreResult<KanbanCoreAttachmentDownload>> {
+      let response: Response;
+      try {
+        response = await fetchImpl(`${baseUrl}/boards/${encoded(boardId)}/attachments/${encoded(attachmentId)}`, {
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            accept: "image/*",
+          },
+        });
+      } catch (error) {
+        return fail("internal", `kanban-core request failed: ${errorMessage(error)}`);
+      }
+      if (!response.ok) return readFailure(response);
+      try {
+        const bytes = await response.arrayBuffer();
+        return {
+          ok: true,
+          data: {
+            bytes,
+            contentType: response.headers.get("content-type") ?? "application/octet-stream",
+            contentLength: response.headers.get("content-length"),
+            cacheControl: response.headers.get("cache-control"),
+          },
+        };
+      } catch (error) {
+        return fail("internal", `kanban-core attachment read failed: ${errorMessage(error)}`);
+      }
     },
 
     createBoard(body: KanbanCoreCreateBoardRequest): Promise<KanbanCoreResult<KanbanCoreBoardCreated>> {

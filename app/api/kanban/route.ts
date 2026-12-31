@@ -111,6 +111,16 @@ function optional(body: Record<string, unknown>, key: string, max: number): stri
   return value;
 }
 
+/** An optional string array of attachment ids. */
+function optionalAttachmentIds(body: Record<string, unknown>): string[] | undefined {
+  const value = body.attachmentIds;
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value) || !value.every((item) => typeof item === "string" && item.trim() && item.length <= MAX_ID)) {
+    throw new Invalid(`attachmentIds must be an array of non-empty strings of at most ${MAX_ID} characters`);
+  }
+  return value;
+}
+
 /** An optional insertion index: a non-negative integer. */
 function optionalPosition(body: Record<string, unknown>, key: string): number | undefined {
   const value = body[key];
@@ -228,12 +238,15 @@ function readAction(body: Record<string, unknown>): KanbanRequest {
     }
     // A card's comments are written through this one route too (one lock, one
     // queue, one revision), but they live in their own table and their own read.
-    case "add-comment":
+    case "add-comment": {
+      const attachmentIds = optionalAttachmentIds(body);
       return {
         action: "add-comment",
         cardId: required(body, "cardId", MAX_ID),
         body: required(body, "body", KANBAN_COMMENT_MAX),
+        ...(attachmentIds === undefined ? {} : { attachmentIds }),
       };
+    }
     case "delete-comment":
       return {
         action: "delete-comment",

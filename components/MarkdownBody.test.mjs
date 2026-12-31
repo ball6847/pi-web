@@ -332,6 +332,19 @@ test("opens markdown images in the shared image preview", () => {
   assert.match(remoteHtml, /<img[^>]+src="https:\/\/example\.com\/logo\.png"/);
 });
 
+test("resolves an image source before local-file handling and falls through when undefined", () => {
+  const html = renderMarkdown("![shot](/boards/board-1/attachments/att-1)", {
+    resolveImageSrc: (src) => (src.startsWith("/boards/") ? "/api/kanban/attachments/board-1/att-1" : undefined),
+  });
+  assert.match(html, /<img[^>]+src="\/api\/kanban\/attachments\/board-1\/att-1"/);
+  assert.doesNotMatch(html, /\/api\/files/);
+
+  const local = renderMarkdown("![chart](docs/tmp/chart.png)", {
+    resolveImageSrc: () => undefined,
+  });
+  assert.match(local, /<img[^>]+src="\/api\/files\/home\/me\/project\/docs\/tmp\/chart\.png\?type=read"/);
+});
+
 test("shows an image at a Windows drive path through the file API (#2159)", () => {
   for (const props of [{ cwd: "D:/repro" }, { cwd: "D:/repro", onOpenFile: undefined }]) {
     const html = renderMarkdown("![rel](image.png)\n\n![abs](<D:/repro/image.png>)", props);
