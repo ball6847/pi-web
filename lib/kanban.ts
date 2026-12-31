@@ -26,6 +26,7 @@ import {
   KANBAN_ACTIVITY_PAGE_LIMIT,
   makeKanbanId,
   type KanbanAction,
+  type KanbanBindingResponse,
   type KanbanBoard,
   type KanbanBoardResponse,
   type KanbanCard,
@@ -35,6 +36,7 @@ import {
 } from "./kanban-types";
 
 const KANBAN_URL = "/api/kanban";
+const KANBAN_BINDING_URL = "/api/kanban/binding";
 /** The cadence of the running-sessions poll in the sidebar; two open tabs converge within it. */
 const KANBAN_POLL_MS = 2500;
 /**
@@ -99,6 +101,29 @@ async function requestRevision(cwd: string): Promise<number> {
 
 function errorMessage(err: unknown): string {
   return err instanceof Error && err.message ? err.message : String(err);
+}
+
+function parseBindingResponse(body: Record<string, unknown>): KanbanBindingResponse {
+  const raw = body.binding;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new KanbanRequestError("Unexpected kanban binding response");
+  }
+  const binding = raw as Record<string, unknown>;
+  if (
+    (binding.boardId !== null && typeof binding.boardId !== "string")
+    || (binding.source !== "bound" && binding.source !== "auto")
+  ) {
+    throw new KanbanRequestError("Unexpected kanban binding response");
+  }
+  const boards = Array.isArray(body.boards)
+    ? body.boards as KanbanBindingResponse["boards"]
+    : undefined;
+  return {
+    ok: true,
+    binding: binding as unknown as KanbanBindingResponse["binding"],
+    ...(boards === undefined ? {} : { boards }),
+    ...(typeof body.boardsError === "string" ? { boardsError: body.boardsError } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -369,6 +394,30 @@ function retryBoard(key: string): void {
   publish(entry);
   for (const action of again) enqueue(entry, action);
   void fetchBoard(entry, true);
+}
+
+/** Fetch the board again, e.g. after a path binding changed which board the project resolves to. */
+export async function kanbanReloadBoard(projectDir: string | null): Promise<void> {
+  if (!projectDir) return;
+  const entry = entryFor(projectDir);
+  if (entry.fetching) await entry.fetching;
+  clearError(entry);
+  publish(entry);
+  await fetchBoard(entry, true);
+}
+
+export async function kanbanGetBinding(projectDir: string): Promise<KanbanBindingResponse> {
+  const body = await requestJson(`${KANBAN_BINDING_URL}?cwd=${encodeURIComponent(projectDir)}`);
+  return parseBindingResponse(body);
+}
+
+export async function kanbanSetBinding(projectDir: string, boardId: string | null): Promise<KanbanBindingResponse> {
+  const body = await requestJson(KANBAN_BINDING_URL, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ cwd: projectDir, boardId }),
+  });
+  return parseBindingResponse(body);
 }
 
 /**

@@ -323,6 +323,27 @@ export interface KanbanFailure {
 
 export type KanbanBoardResult = { ok: true; board: KanbanBoard; revision: number; createdCardId?: string } | KanbanFailure;
 
+export interface KanbanBindingState {
+  boardId: string | null;
+  source: "bound" | "auto";
+  resolvedBoardId?: string;
+  resolvedRemoteUrl?: string;
+  resolvedSource?: "bound" | "git" | "none";
+}
+
+export interface KanbanBindingBoardSummary {
+  boardId: string;
+  cardPrefix: string;
+  revision: number;
+}
+
+export interface KanbanBindingResponse {
+  ok: true;
+  binding: KanbanBindingState;
+  boards?: KanbanBindingBoardSummary[];
+  boardsError?: string;
+}
+
 /**
  * What `POST /api/agent/[id]` did with a fresh composer's "Track on board" pick.
  * It is applied before the prompt runs, so the run's own board notice already

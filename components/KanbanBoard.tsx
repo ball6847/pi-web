@@ -24,6 +24,7 @@ import { placeSidebarMenu } from "./SidebarMenu";
 import type { SessionInfo } from "@/lib/types";
 import { listenForStackedDialogEscape } from "@/lib/stacked-dialog";
 import {
+  type KanbanBindingResponse,
   type KanbanBoard as KanbanBoardData,
   type KanbanCard,
   type KanbanLane,
@@ -42,6 +43,7 @@ import {
 } from "@/lib/kanban-shared";
 import { kanbanDescriptionExcerpt, normalizeKanbanQuery, searchKanbanBoard } from "@/lib/kanban-search";
 import { KanbanSearchField, KanbanSearchStyles, KanbanSearchText } from "./KanbanSearch";
+import { shortenText } from "@/lib/text-cut";
 import { KanbanCardKeyChip } from "./KanbanCardKeyChip";
 import { kanbanSessionOptions, type KanbanSessionOption as SessionOption } from "@/lib/kanban-sessions";
 import { KANBAN_LANE_INSTRUCTIONS_MAX, KANBAN_NOTICE_TEMPLATE_MAX, KANBAN_REMINDER_TURNS_MAX } from "@/lib/kanban-tool-limits";
@@ -51,11 +53,14 @@ import {
   kanbanDeleteCard,
   kanbanDeleteLane,
   kanbanEditLane,
+  kanbanGetBinding,
   kanbanLinkCard,
   kanbanMoveCard,
   kanbanMoveLane,
+  kanbanReloadBoard,
   kanbanReorderLane,
   kanbanRenameLane,
+  kanbanSetBinding,
   kanbanSetCardPrefix,
   kanbanSetNotice,
   kanbanUnlinkCard,
@@ -1401,6 +1406,200 @@ function LaneDragGhost({ label, count, ghostRef }: { label: string; count: numbe
   );
 }
 
+// -- path board binding ----------------------------------------------------------
+
+function bindingBoardLabel(boardId: string, cardPrefix?: string): string {
+  const short = shortenText(boardId, 10);
+  return cardPrefix ? `${cardPrefix} · ${short}` : short;
+}
+
+function bindingErrorText(error: { kind: "load" | "save"; message: string }, t: ReturnType<typeof useI18n>["t"]): string {
+  if (error.message) return error.message;
+  return t(error.kind === "load" ? "kanban.bindingLoadFailed" : "kanban.bindingSaveFailed");
+}
+
+export function BoardBindingSection({ projectDir }: { projectDir: string }) {
+  const { t } = useI18n();
+  const [state, setState] = useState<KanbanBindingResponse | null>(null);
+  const [selected, setSelected] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<{ kind: "load" | "save"; message: string } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setState(null);
+    setSelected("");
+    setError(null);
+    void kanbanGetBinding(projectDir).then(
+      (result) => {
+        if (cancelled) return;
+        setState(result);
+        setSelected(result.binding.boardId ?? "");
+      },
+      (cause: unknown) => {
+        if (cancelled) return;
+        setError({ kind: "load", message: cause instanceof Error && cause.message ? cause.message : "" });
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [projectDir]);
+
+  const save = async () => {
+    if (!state || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const next = await kanbanSetBinding(projectDir, selected === "" ? null : selected);
+      setState(next);
+      setSelected(next.binding.boardId ?? "");
+      await kanbanReloadBoard(projectDir);
+    } catch (cause) {
+      setError({ kind: "save", message: cause instanceof Error && cause.message ? cause.message : "" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const boundId = state?.binding.boardId ?? null;
+  const boards = state?.boards ?? [];
+  const boardOptions = boards.map((board) => ({ boardId: board.boardId, cardPrefix: board.cardPrefix }));
+  if (boundId && !boardOptions.some((board) => board.boardId === boundId)) {
+    boardOptions.unshift({ boardId: boundId, cardPrefix: "" });
+  }
+  let sourceLabel = t("kanban.bindingSourceAuto");
+  if (state?.binding.source === "bound" && boundId) {
+    const boundBoard = boards.find((board) => board.boardId === boundId);
+    sourceLabel = t("kanban.bindingSourceBound", { board: bindingBoardLabel(boundId, boundBoard?.cardPrefix) });
+  } else if (state?.binding.resolvedSource === "none") {
+    sourceLabel = t("kanban.bindingSourceNone");
+  }
+
+  return (
+    <div data-kanban-binding style={{ display: "flex", flexDirection: "column", gap: 6, paddingBottom: 10, borderBottom: "1px solid var(--border)" }}>
+      <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: 0.5, textTransform: "uppercase", color: "var(--text-dim)" }}>
+        {t("kanban.bindingTitle")}
+      </span>
+      {state && <span data-kanban-binding-source style={{ fontSize: 11.5, color: "var(--text-muted)" }}>{sourceLabel}</span>}
+      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+        <select
+          aria-label={t("kanban.bindingSelectLabel")}
+          data-kanban-binding-select
+          value={selected}
+          disabled={!state || saving}
+          onChange={(event) => {
+            setSelected(event.target.value);
+            setError(null);
+          }}
+          style={{
+            flex: 1,
+            minWidth: 160,
+            padding: "5px 8px",
+            fontSize: 12,
+            color: "var(--text)",
+            background: "var(--bg)",
+            border: "1px solid var(--border)",
+            borderRadius: 6,
+            outline: "none",
+          }}
+        >
+          <option value="">{t("kanban.bindingAutomatic")}</option>
+          {boardOptions.map((board) => (
+            <option key={board.boardId} value={board.boardId} title={board.boardId}>
+              {bindingBoardLabel(board.boardId, board.cardPrefix)}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          data-kanban-binding-save
+          disabled={!state || saving}
+          onClick={() => { void save(); }}
+          style={{
+            padding: "5px 12px",
+            fontSize: 12,
+            fontWeight: 600,
+            color: state && !saving ? "var(--accent-contrast)" : "var(--text-dim)",
+            background: state && !saving ? "var(--accent)" : "var(--bg-hover)",
+            border: "none",
+            borderRadius: 6,
+            cursor: state && !saving ? "pointer" : "default",
+          }}
+        >
+          {saving ? t("kanban.bindingSaving") : t("kanban.bindingSave")}
+        </button>
+      </div>
+      {state?.boardsError && (
+        <span data-kanban-binding-boards-error style={{ fontSize: 11, lineHeight: 1.5, color: "var(--text-dim)" }}>
+          {t("kanban.bindingBoardsError", { error: state.boardsError })}
+        </span>
+      )}
+      {error && (
+        <span role="alert" data-kanban-binding-error style={{ fontSize: 11.5, lineHeight: 1.5, color: "var(--danger)" }}>
+          {bindingErrorText(error, t)}
+        </span>
+      )}
+    </div>
+  );
+}
+
+export function BoardBindingDialog({ projectDir, projectName, onClose }: { projectDir: string; projectName: string; onClose(): void }) {
+  const { t } = useI18n();
+  const closeRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    const stop = listenForStackedDialogEscape(document, onClose);
+    closeRef.current?.focus();
+    return stop;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return createPortal(
+    <div
+      style={{ position: "fixed", inset: 0, zIndex: 600, background: "rgba(0,0,0,0.4)", display: "grid", placeItems: "center", padding: 16 }}
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("kanban.bindingDialogTitle", { name: projectName })}
+        style={{
+          width: "min(440px, 100%)",
+          maxHeight: "80dvh",
+          display: "flex",
+          flexDirection: "column",
+          background: "var(--bg-panel)",
+          border: "1px solid var(--border)",
+          borderRadius: 12,
+          boxShadow: "0 18px 44px rgba(0,0,0,0.22)",
+          overflow: "hidden",
+        }}
+      >
+        <div style={{ flexShrink: 0, display: "flex", alignItems: "center", gap: 8, padding: "12px 14px", borderBottom: "1px solid var(--border)" }}>
+          <KanbanIcon size={14} />
+          <span style={{ fontSize: 13, fontWeight: 600, color: "var(--text)" }}>{t("kanban.bindingDialogTitle", { name: projectName })}</span>
+          <span style={{ flex: 1 }} />
+          <button
+            ref={closeRef}
+            type="button"
+            className="file-viewer-icon-button"
+            style={{ border: "none" }}
+            aria-label={t("kanban.configureClose")}
+            onClick={onClose}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+          </button>
+        </div>
+        <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: 12 }}>
+          <BoardBindingSection projectDir={projectDir} />
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 // -- lane configuration ----------------------------------------------------------
 
 function LaneConfig({
@@ -1584,6 +1783,7 @@ function LaneConfig({
               {board.cardPrefixAliases?.length ? ` ${t("kanban.configurePrefixAliases", { list: board.cardPrefixAliases.join(", ") })}` : ""}
             </p>
           </div>
+          <BoardBindingSection projectDir={projectDir} />
           <div style={{ display: "flex", flexDirection: "column", gap: 6, paddingBottom: 10, borderBottom: "1px solid var(--border)" }}>
             <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: 0.5, textTransform: "uppercase", color: "var(--text-dim)" }}>
               {t("kanban.configureNotice")}
@@ -1959,9 +2159,20 @@ export function ConfigLaneRow({
   );
 }
 
-export function BoardNotice({ error, onRetry }: { error?: string; onRetry(): void }) {
+export function BoardNotice({ error, onRetry, onChooseBoard }: { error?: string; onRetry(): void; onChooseBoard?(): void }) {
   const { t } = useI18n();
   const message = error?.trim() || t("kanban.loadFailed");
+  const buttonStyle: React.CSSProperties = {
+    flexShrink: 0,
+    height: 22,
+    padding: "0 10px",
+    fontSize: 11,
+    color: "var(--text)",
+    background: "var(--bg-panel)",
+    border: "1px solid var(--border)",
+    borderRadius: 6,
+    cursor: "pointer",
+  };
   return (
     <div
       role="alert"
@@ -1980,21 +2191,12 @@ export function BoardNotice({ error, onRetry }: { error?: string; onRetry(): voi
       }}
     >
       <span style={{ flex: 1, minWidth: 0, lineHeight: 1.5, overflowWrap: "anywhere" }}>{message}</span>
-      <button
-        type="button"
-        onClick={onRetry}
-        style={{
-          flexShrink: 0,
-          height: 22,
-          padding: "0 10px",
-          fontSize: 11,
-          color: "var(--text)",
-          background: "var(--bg-panel)",
-          border: "1px solid var(--border)",
-          borderRadius: 6,
-          cursor: "pointer",
-        }}
-      >
+      {onChooseBoard && (
+        <button type="button" data-kanban-choose-board onClick={onChooseBoard} style={buttonStyle}>
+          {t("kanban.bindingChooseBoard")}
+        </button>
+      )}
+      <button type="button" onClick={onRetry} style={buttonStyle}>
         {t("kanban.retry")}
       </button>
     </div>
@@ -2002,7 +2204,7 @@ export function BoardNotice({ error, onRetry }: { error?: string; onRetry(): voi
 }
 
 /** The frame of the board (header, content area) while there is no board to draw: the lanes arrive into the same box. */
-function BoardShell({ projectName, query, onQueryChange, children }: Pick<KanbanBoardProps, "projectName" | "query" | "onQueryChange"> & { children: React.ReactNode }) {
+function BoardShell({ projectName, query, onQueryChange, onConfigure, children }: Pick<KanbanBoardProps, "projectName" | "query" | "onQueryChange"> & { onConfigure?: () => void; children: React.ReactNode }) {
   const { t } = useI18n();
   const mobile = useIsMobile();
   return (
@@ -2011,8 +2213,8 @@ function BoardShell({ projectName, query, onQueryChange, children }: Pick<Kanban
       <header className="kanban-board-header">
         <div className="kanban-board-heading"><KanbanIcon size={15} style={{ color: "var(--accent)" }} /><span className="kanban-board-name" title={projectName}>{projectName}</span></div>
         <KanbanSearchField query={query} onQueryChange={onQueryChange} disabled />
-        <button type="button" className="kanban-board-configure" disabled aria-label={t("kanban.boardConfigure")}
-          style={{ display: "inline-flex", alignItems: "center", gap: 6, height: 28, padding: "0 10px", fontSize: 11.5, color: "var(--text-dim)", background: "none", border: "1px solid var(--border)", borderRadius: 7 }}>
+        <button type="button" className="kanban-board-configure" disabled={!onConfigure} onClick={onConfigure} aria-label={t("kanban.boardConfigure")}
+          style={{ display: "inline-flex", alignItems: "center", gap: 6, height: 28, padding: "0 10px", fontSize: 11.5, color: onConfigure ? "var(--text-muted)" : "var(--text-dim)", background: "none", border: "1px solid var(--border)", borderRadius: 7, cursor: onConfigure ? "pointer" : "default" }}>
           <span aria-hidden="true" style={{ display: "inline-block", width: 12 }}>…</span>{!mobile && t("kanban.boardConfigure")}
         </button>
       </header>
@@ -2025,16 +2227,31 @@ export function KanbanBoard(props: KanbanBoardProps) {
   const { board, projectDir, projectName } = props;
   const { t } = useI18n();
   const { status, error, retry } = useKanbanBoardStatus(projectDir);
-  const notice = status === "error" ? <BoardNotice error={error ?? ""} onRetry={retry} /> : null;
-  if (board) return <KanbanBoardView {...props} board={board} notice={notice} boardError={error} />;
+  const [bindingOpen, setBindingOpen] = useState(false);
+  const openBinding = () => setBindingOpen(true);
+  const notice = status === "error"
+    ? <BoardNotice error={error ?? ""} onRetry={retry} onChooseBoard={openBinding} />
+    : null;
+  const bindingDialog = bindingOpen
+    ? <BoardBindingDialog projectDir={projectDir} projectName={projectName} onClose={() => setBindingOpen(false)} />
+    : null;
+  if (board) {
+    return (
+      <>
+        <KanbanBoardView {...props} board={board} notice={notice} boardError={error} />
+        {bindingDialog}
+      </>
+    );
+  }
   return (
-    <BoardShell projectName={projectName} query={props.query} onQueryChange={props.onQueryChange}>
+    <BoardShell projectName={projectName} query={props.query} onQueryChange={props.onQueryChange} onConfigure={status === "error" ? openBinding : undefined}>
       {notice}
       {status === "error" ? null : (
         <div role="status" style={{ padding: "14px 16px", fontSize: 12, color: "var(--text-dim)" }}>
           {t("kanban.loadingBoard")}
         </div>
       )}
+      {bindingDialog}
     </BoardShell>
   );
 }
