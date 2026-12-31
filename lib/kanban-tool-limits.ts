@@ -17,6 +17,9 @@ export const KANBAN_CARD_EXCERPT_BUDGET = 120;
 /** A notice names at most this many lanes before it defers to `kanban read`. */
 export const KANBAN_NOTICE_LANE_LIMIT = 24;
 
+/** A notice names at most this many card image attachment ids before it defers to `kanban read`. */
+export const KANBAN_NOTICE_ATTACHMENT_LIMIT = 5;
+
 /**
  * Characters a lane's model-facing instructions may hold — the route's cap
  * (`app/api/kanban/route.ts` refuses longer) and the injection's own bound

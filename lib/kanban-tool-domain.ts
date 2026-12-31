@@ -1,3 +1,4 @@
+import { extractKanbanDescriptionAttachments } from "./kanban-attachments";
 import { cardForSession, moveCardToLane, nextCardNumber, resolveKanbanCardRef } from "./kanban-shared";
 import { cardMatchesQuery, kanbanDescriptionExcerpt } from "./kanban-search";
 import {
@@ -9,7 +10,7 @@ import {
   KANBAN_SEARCH_DEFAULT_LIMIT,
   KANBAN_SEARCH_MAX_LIMIT,
 } from "./kanban-tool-limits";
-import { kanbanCardKey, type KanbanActivity, type KanbanActivityKind, type KanbanBoard, type KanbanCard, type KanbanComment, type KanbanFailureCode, type KanbanLane } from "./kanban-types";
+import { kanbanCardKey, type KanbanActivity, type KanbanActivityKind, type KanbanAttachment, type KanbanBoard, type KanbanCard, type KanbanComment, type KanbanFailureCode, type KanbanLane } from "./kanban-types";
 
 /** Agent requests are deliberately separate from the browser's link-stealing actions. */
 export type KanbanToolRequest =
@@ -17,7 +18,8 @@ export type KanbanToolRequest =
   | { action: "search"; cwd?: string; query?: string; laneId?: string; limit?: number }
   | { action: "create"; cwd?: string; title: string; description?: string; laneId?: string }
   | { action: "update"; cwd?: string; cardId?: string; title?: string; description?: string; laneId?: string }
-  | { action: "comment"; cwd?: string; cardId?: string; body: string };
+  | { action: "comment"; cwd?: string; cardId?: string; body: string }
+  | { action: "read-attachment"; cwd?: string; attachmentId: string };
 export type KanbanToolSearch = Extract<KanbanToolRequest, { action: "search" }>;
 /** Board edits: the shared reducers' business. A comment is not a board row. */
 export type KanbanToolMutation = Extract<KanbanToolRequest, { action: "create" | "update" }>;
@@ -34,12 +36,31 @@ export type KanbanToolActor = {
   delegatedFrom?: string | null;
 };
 export type KanbanToolFailure = { ok: false; code: KanbanFailureCode | "invalid-request" | "read-only"; error: string };
+export type KanbanToolAttachment = {
+  id: string;
+  url: string;
+  source: "description" | "comment";
+  alt?: string;
+  contentType?: string;
+  size?: number;
+  commentId?: string;
+};
+export type KanbanToolAttachmentImage = { data: string; mimeType: string };
+export type KanbanToolReadAttachmentResult = {
+  ok: true;
+  action: "read-attachment";
+  projectDir: string;
+  attachmentId: string;
+  contentType: string;
+  size: number;
+  url: string;
+  image: KanbanToolAttachmentImage;
+};
 // Mapped data types also satisfy Pi's JsonValue contract (interfaces have no index signature).
 // A card the tool sends carries its `key` too: the handle people use (`PIW-42`).
 type CardData = { [K in keyof KanbanCard]: KanbanCard[K] } & { key: string };
 type LaneData = { [K in keyof KanbanLane]: KanbanLane[K] };
-/** One comment as a card read sends it: the head of a long note, never the whole thread. */
-type CommentData = { [K in keyof KanbanComment]: KanbanComment[K] };
+type CommentData = { [K in keyof KanbanComment]: KanbanComment[K] } & { attachments: KanbanAttachment[] };
 /** One activity line as a card read sends it: no ids, no timestamps beyond `at`, one line each. */
 export type KanbanActivityLineData = {
   kind: KanbanActivityKind;
@@ -77,6 +98,8 @@ export type KanbanToolResult = KanbanToolFailure | {
   /** The newest entries, oldest first, each body bounded; `commentCount` counts them all. */
   comments: CommentData[];
   commentCount: number;
+  /** Description image refs plus every attachment metadata entry on the comments. */
+  attachments: KanbanToolAttachment[];
   /** The newest activity rows, oldest first, one line each; `activityTotal` counts them all. */
   activity: KanbanActivityLineData[];
   activityTotal: number;
@@ -111,7 +134,7 @@ export type KanbanToolResult = KanbanToolFailure | {
   nextLaneId: string | null;
   currentCardId: string | null;
   revision: number;
-};
+} | KanbanToolReadAttachmentResult;
 
 const REQUEST_KEYS = {
   read: ["action", "cwd", "cardId"],
@@ -119,22 +142,26 @@ const REQUEST_KEYS = {
   create: ["action", "cwd", "title", "description", "laneId"],
   update: ["action", "cwd", "cardId", "title", "description", "laneId"],
   comment: ["action", "cwd", "cardId", "body"],
+  "read-attachment": ["action", "attachmentId", "cwd"],
 } as const;
 
 /** Do not trust SDK validation alone: nested/programmatic callers must obey the same contract. */
 export function parseKanbanToolRequest(input: unknown): { ok: true; request: KanbanToolRequest } | KanbanToolFailure {
   const invalid = (error: string): KanbanToolFailure => ({ ok: false, code: "invalid-request", error });
-  if (!input || typeof input !== "object" || Array.isArray(input)) return invalid("kanban expects an object with action read, search, create, or update.");
+  if (!input || typeof input !== "object" || Array.isArray(input)) return invalid("kanban expects an object with action read, search, create, update, comment, or read-attachment.");
   const raw = input as Record<string, unknown>;
   const action = raw.action;
-  if (action !== "read" && action !== "search" && action !== "create" && action !== "update" && action !== "comment") {
-    return invalid("action must be read, search, create, update, or comment.");
+  if (action !== "read" && action !== "search" && action !== "create" && action !== "update" && action !== "comment" && action !== "read-attachment") {
+    return invalid("action must be read, search, create, update, comment, or read-attachment.");
   }
   const keys: readonly string[] = REQUEST_KEYS[action];
   for (const key of Object.keys(raw)) {
     if (!keys.includes(key)) return invalid(`Unknown field "${key}" for kanban ${action}. Allowed fields: ${keys.join(", ")}.`);
   }
   if (raw.cwd !== undefined && (typeof raw.cwd !== "string" || !raw.cwd.trim())) return invalid("cwd must be a nonblank string.");
+  if (action === "read-attachment" && (typeof raw.attachmentId !== "string" || !raw.attachmentId.trim())) {
+    return invalid("read-attachment requires a nonblank attachmentId from a card read's attachments list.");
+  }
   if (action === "search") {
     for (const key of ["query", "laneId"] as const) {
       if (raw[key] === undefined) continue;
@@ -371,6 +398,7 @@ export function kanbanToolRead(
     revision,
     comments: kanbanToolComments(comments.comments),
     commentCount: comments.total,
+    attachments: kanbanToolAttachments(card.description, comments.comments),
     activity: kanbanToolActivity(activity.activity),
     activityTotal: activity.total,
   };
@@ -418,6 +446,32 @@ export function kanbanToolActivity(activity: readonly KanbanActivity[]): KanbanA
   }));
 }
 
+export function kanbanToolAttachments(description: string, comments: readonly KanbanComment[]): KanbanToolAttachment[] {
+  const attachments: KanbanToolAttachment[] = extractKanbanDescriptionAttachments(description).map((entry) => ({
+    id: entry.id,
+    url: entry.url,
+    alt: entry.alt,
+    source: "description" as const,
+  }));
+  for (const comment of comments) {
+    for (const attachment of comment.attachments ?? []) {
+      attachments.push({
+        id: attachment.id,
+        url: attachment.url,
+        source: "comment",
+        contentType: attachment.contentType,
+        size: attachment.size,
+        commentId: comment.id,
+      });
+    }
+  }
+  return attachments;
+}
+
+function commentData(comment: KanbanComment): CommentData {
+  return { ...comment, attachments: comment.attachments ?? [] };
+}
+
 /** The newest comments of a card, each body bounded, oldest first. */
 export function kanbanToolComments(comments: readonly KanbanComment[]): CommentData[] {
   const shown = comments.slice(-KANBAN_COMMENT_READ_LIMIT);
@@ -426,7 +480,7 @@ export function kanbanToolComments(comments: readonly KanbanComment[]): CommentD
     const body = points.length > KANBAN_COMMENT_BUDGET
       ? `${points.slice(0, KANBAN_COMMENT_BUDGET).join("")}…[truncated]`
       : comment.body;
-    return { ...comment, body };
+    return { ...commentData(comment), body };
   });
 }
 
@@ -445,7 +499,7 @@ export function kanbanToolCommentResult(
     ok: true,
     action: "comment",
     projectDir: board.projectDir,
-    comment,
+    comment: commentData(comment),
     card: cardData(board, card),
     lane: board.lanes[index],
     nextLaneId: board.lanes[index + 1]?.id ?? null,
